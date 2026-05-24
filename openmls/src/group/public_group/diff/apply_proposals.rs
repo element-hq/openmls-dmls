@@ -90,6 +90,29 @@ impl PublicGroupDiff<'_> {
             }
         }
 
+        // Process UpdateOther proposals (DMLS extension, port from
+        // openmls-uhoreg). Unlike Update — whose target is the sender's own
+        // leaf — UpdateOther's target is named explicitly in the proposal's
+        // `member` field, so an existing member (e.g. the fork-merge
+        // resolver) can swap *another* peer's leaf in place using a fresher
+        // LeafNode they observed in a non-base extremity. The leaf goes
+        // straight into the diff (no blanking of the intermediate path) —
+        // that's the whole point of UpdateOther vs Remove+Add, and is what
+        // makes fork-merge cheap (no Welcome, no node-blanking churn).
+        //
+        // Application-layer freshness invariants (the target leaf's
+        // GenerationExtension must be strictly higher than the leaf it
+        // replaces; the embedded group_id must match the target group) are
+        // enforced upstream of this point — `UpdateOtherProposalIn::validate`
+        // checks the LeafNode signature; the matrix-sdk-mls DmlsGroup wrapper
+        // checks Generation / group_id before queueing the proposal.
+        for queued_proposal in proposal_queue.filtered_by_type(ProposalType::UpdateOther) {
+            if let Proposal::UpdateOther(update_other_proposal) = queued_proposal.proposal() {
+                let (member, leaf_node) = update_other_proposal.updated();
+                self.diff.update_leaf(leaf_node.clone(), *member);
+            }
+        }
+
         // Process removes
         let own_leaf_index = own_leaf_index.into();
         for queued_proposal in proposal_queue.filtered_by_type(ProposalType::Remove) {

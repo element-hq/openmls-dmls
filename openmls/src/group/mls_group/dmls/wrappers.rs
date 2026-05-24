@@ -12,6 +12,7 @@ use crate::{
         dmls::dmls_message::{DmlsMessageIn, DmlsMessageOut},
         AddMembersError, CreateMessageError, ProcessMessageError, SelfUpdateError,
     },
+    messages::proposals::{Proposal, UpdateOtherProposal},
     prelude::{group_info::GroupInfo, KeyPackage, LeafNodeParameters, Welcome},
     storage::OpenMlsProvider,
 };
@@ -117,6 +118,52 @@ impl DmlsGroup {
         let provider = provider.provider_for_epoch(epoch.clone());
         self.0.clear_pending_commit(provider.storage())?;
         Ok(())
+    }
+
+    /// Build a fork-resolving commit that imports a set of [`UpdateOtherProposal`]s
+    /// from other extremities while also refreshing the committer's own leaf.
+    ///
+    /// This is the openmls-phnx-side primitive that the DMLS application uses
+    /// in `resolve()`'s multi-extremity path: each `UpdateOtherProposal`
+    /// carries a `LeafNode` the resolver observed in a non-base extremity for
+    /// some member; the commit batches them all together, applies them to the
+    /// base extremity's tree in place via the matching dispatch in
+    /// `apply_proposals.rs`, and emits a new merger epoch.
+    ///
+    /// The committer's own leaf is rotated in the same commit (a self-update)
+    /// to add fresh entropy and to give a valid `UpdatePath` for the resulting
+    /// tree; this matches matrix-dmls's "resolve always self-updates" pattern.
+    pub fn commit_with_update_others<Provider: OpenDmlsProvider>(
+        &mut self,
+        provider: &Provider,
+        signer: &impl Signer,
+        update_others: Vec<UpdateOtherProposal>,
+    ) -> Result<DmlsCommitMessageBundle, SelfUpdateError<<Provider as OpenMlsProvider>::StorageError>>
+    {
+        let epoch = self.derive_epoch_id(provider.crypto()).unwrap();
+        let provider = provider.provider_for_epoch(epoch.clone());
+
+        // Build a commit on the inner MlsGroup using its commit_builder API:
+        // - add_proposals: our inline UpdateOther proposals
+        // - leaf_node_parameters default: rotates the committer's own leaf
+        // - consume_proposal_store(false): we want ONLY our inline proposals
+        let bundle = self
+            .0
+            .commit_builder()
+            .add_proposals(update_others.into_iter().map(Proposal::UpdateOther))
+            .leaf_node_parameters(LeafNodeParameters::default())
+            .consume_proposal_store(false)
+            .load_psks(provider.storage())?
+            .build(provider.rand(), provider.crypto(), signer, |_| true)?
+            .stage_commit(&provider)?;
+
+        let (message, welcome, group_info) = bundle.into_contents();
+        let dmls_message = DmlsMessageOut { epoch, message };
+        Ok(DmlsCommitMessageBundle {
+            dmls_message,
+            welcome,
+            group_info,
+        })
     }
 
     /// Encrypt an application message under the current DMLS epoch.

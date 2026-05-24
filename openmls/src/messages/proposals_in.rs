@@ -269,8 +269,16 @@ impl UpdateOtherProposalIn {
     /// Returns a [`UpdateOtherProposal`] after successful validation.
     ///
     /// Validates that the embedded leaf node is signed by its claimed owner at
-    /// the targeted leaf index (i.e. the LeafNode was produced for that
-    /// position). DMLS-layer freshness invariants — that the proposed leaf's
+    /// the targeted leaf index. The leaf may carry either
+    /// [`crate::treesync::node::leaf_node::LeafNodeSource::Update`] (the
+    /// owner published it as an explicit Update proposal) or
+    /// [`crate::treesync::node::leaf_node::LeafNodeSource::Commit`] (the
+    /// resolver lifted it from a peer's self-update commit in a non-base
+    /// extremity — the common DMLS fork-merge case). Other sources
+    /// (`KeyPackage`) are rejected: a KeyPackage-source leaf wasn't signed
+    /// for any specific tree position so the binding wouldn't be meaningful.
+    ///
+    /// DMLS-layer freshness invariants — that the proposed leaf's
     /// [`crate::extensions::GenerationExtension`] strictly exceeds the
     /// generation of the leaf it is replacing, and that the embedded `group_id`
     /// matches the group the commit is targeting — are enforced by the
@@ -281,23 +289,33 @@ impl UpdateOtherProposalIn {
         ciphersuite: Ciphersuite,
         sender_context: SenderContext,
     ) -> Result<UpdateOtherProposal, ValidationError> {
+        let group_id = match &sender_context {
+            SenderContext::Member((gid, _)) => gid.clone(),
+            SenderContext::ExternalCommit((gid, _)) => gid.clone(),
+        };
+
         let leaf_node = match self.leaf_node.into_verifiable_leaf_node() {
             VerifiableLeafNode::Update(mut leaf_node) => {
-                let group_id = match sender_context {
-                    SenderContext::Member((group_id, _)) => group_id,
-                    SenderContext::ExternalCommit((group_id, _)) => group_id,
-                };
-                // Bind the leaf-node signature verification to the *target*
-                // leaf position from the proposal payload — not the sender's
-                // leaf — since this proposal swaps a different member's leaf.
                 leaf_node.add_tree_position(TreePosition::new(group_id, self.member));
-                let pk = &leaf_node
+                let pk = leaf_node
                     .signature_key()
                     .clone()
                     .into_signature_public_key_enriched(ciphersuite.signature_algorithm());
-
                 leaf_node
-                    .verify(crypto, pk)
+                    .verify(crypto, &pk)
+                    .map_err(|_| ValidationError::InvalidLeafNodeSignature)?
+            }
+            VerifiableLeafNode::Commit(mut leaf_node) => {
+                // Same binding logic as the Update branch — we just take a
+                // Commit-source leaf as a different but-equally-valid carrier
+                // of "this owner authorised this leaf for this position".
+                leaf_node.add_tree_position(TreePosition::new(group_id, self.member));
+                let pk = leaf_node
+                    .signature_key()
+                    .clone()
+                    .into_signature_public_key_enriched(ciphersuite.signature_algorithm());
+                leaf_node
+                    .verify(crypto, &pk)
                     .map_err(|_| ValidationError::InvalidLeafNodeSignature)?
             }
             _ => return Err(ValidationError::InvalidLeafNodeSourceType),
@@ -335,15 +353,22 @@ pub(crate) enum ProposalOrRefIn {
 
 impl ProposalOrRefIn {
     /// Returns a [`ProposalOrRef`] after successful validation.
+    ///
+    /// `sender_context` carries the commit's sender info when this
+    /// `ProposalOrRefIn` is being validated as part of an inline-in-commit
+    /// proposal list. Used by the [`crate::messages::proposals::UpdateOtherProposal`]
+    /// DMLS extension, whose validator needs the commit's `group_id` to
+    /// bind the LeafNode signature to the right tree position.
     pub(crate) fn validate(
         self,
         crypto: &impl OpenMlsCrypto,
         ciphersuite: Ciphersuite,
+        sender_context: Option<SenderContext>,
         protocol_version: ProtocolVersion,
     ) -> Result<ProposalOrRef, ValidationError> {
         Ok(match self {
             ProposalOrRefIn::Proposal(proposal_in) => ProposalOrRef::Proposal(
-                proposal_in.validate(crypto, ciphersuite, None, protocol_version)?,
+                proposal_in.validate(crypto, ciphersuite, sender_context, protocol_version)?,
             ),
             ProposalOrRefIn::Reference(reference) => ProposalOrRef::Reference(reference),
         })

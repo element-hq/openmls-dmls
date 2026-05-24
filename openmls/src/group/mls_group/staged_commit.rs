@@ -6,7 +6,8 @@ use serde::{Deserialize, Serialize};
 use tls_codec::Serialize as _;
 
 use super::proposal_store::{
-    QueuedAddProposal, QueuedPskProposal, QueuedRemoveProposal, QueuedUpdateProposal,
+    QueuedAddProposal, QueuedPskProposal, QueuedRemoveProposal, QueuedUpdateOtherProposal,
+    QueuedUpdateProposal,
 };
 
 use super::{
@@ -486,6 +487,12 @@ impl StagedCommit {
     /// Returns the Update proposals that are covered by the Commit message as in iterator over [QueuedUpdateProposal].
     pub fn update_proposals(&self) -> impl Iterator<Item = QueuedUpdateProposal> {
         self.staged_proposal_queue.update_proposals()
+    }
+
+    /// Returns the UpdateOther proposals covered by this Commit. DMLS
+    /// extension — see [`crate::messages::proposals::UpdateOtherProposal`].
+    pub fn update_other_proposals(&self) -> impl Iterator<Item = QueuedUpdateOtherProposal> {
+        self.staged_proposal_queue.update_other_proposals()
     }
 
     /// Returns the PresharedKey proposals that are covered by the Commit message as in iterator over [QueuedPskProposal].

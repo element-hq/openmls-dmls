@@ -220,10 +220,18 @@ impl CommitIn {
         sender_context: SenderContext,
         protocol_version: ProtocolVersion,
     ) -> Result<Commit, ValidationError> {
+        // Thread the commit's `sender_context` down into inline proposal
+        // validation. Older proposal types ignore it; the DMLS-introduced
+        // `UpdateOtherProposal` validator needs it (specifically its
+        // `group_id`) to bind the LeafNode signature to the right tree
+        // position when an UpdateOther appears inline in a fork-merge
+        // commit.
         let proposals = self
             .proposals
             .into_iter()
-            .map(|p| p.validate(crypto, ciphersuite, protocol_version))
+            .map(|p| {
+                p.validate(crypto, ciphersuite, Some(sender_context.clone()), protocol_version)
+            })
             .collect::<Result<Vec<_>, _>>()?;
 
         let path = if let Some(path) = self.path {

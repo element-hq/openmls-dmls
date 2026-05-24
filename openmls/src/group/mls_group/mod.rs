@@ -654,6 +654,17 @@ impl MlsGroup {
     pub(crate) fn public_group(&self) -> &PublicGroup {
         &self.public_group
     }
+
+    /// Look up the [`LeafNode`] at a specific leaf index.
+    ///
+    /// Exposed at the `MlsGroup` level (rather than via `public_group()`,
+    /// which is `pub(crate)`) so application code can inspect individual
+    /// leaves — needed e.g. by the DMLS fork-merge resolver to construct
+    /// `UpdateOtherProposal`s carrying a peer's leaf observed in a non-base
+    /// extremity.
+    pub fn leaf(&self, leaf_index: LeafNodeIndex) -> Option<&LeafNode> {
+        self.public_group.leaf(leaf_index)
+    }
 }
 
 // Private methods of MlsGroup

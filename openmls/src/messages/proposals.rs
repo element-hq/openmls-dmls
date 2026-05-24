@@ -363,6 +363,16 @@ pub struct UpdateOtherProposal {
 }
 
 impl UpdateOtherProposal {
+    /// Construct an UpdateOther proposal targeting `member` with the
+    /// freshly-observed [`LeafNode`] `leaf_node`. Used by the DMLS fork-merge
+    /// resolver to import a peer's newer leaf from a non-base extremity into
+    /// the base extremity's tree. The caller must ensure that `leaf_node` was
+    /// signed for position `member` in the target group (otherwise receivers'
+    /// `UpdateOtherProposalIn::validate` will reject the commit).
+    pub fn new(member: LeafNodeIndex, leaf_node: LeafNode) -> Self {
+        Self { member, leaf_node }
+    }
+
     /// Returns the leaf index targeted by this proposal and the new leaf node.
     pub fn updated(&self) -> (&LeafNodeIndex, &LeafNode) {
         (&self.member, &self.leaf_node)
