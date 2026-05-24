@@ -14,8 +14,14 @@ openmls_traits = { version = "0.4.0", path = "../traits" }
 thiserror = "1.0"
 serde = { version = "1.0", features = ["derive"] }
 log = { version = "0.4" }
-rusqlite = { version = "0.32", features = ["bundled"] }
-refinery = { version = "0.8", features = ["rusqlite"] }
+# rusqlite 0.37 chosen so we line up with matrix-sdk-sqlite when this crate is
+# pulled in as a dev-dep from matrix-sdk-mls: only one libsqlite3-sys version
+# may declare `links = "sqlite3"` in a dep graph, and matrix-sdk-sqlite is on
+# 0.37. Refinery (previously used here for one-shot schema migration) was
+# dropped because its transitive rusqlite pin was incompatible — the single
+# initial migration is now inlined as an `execute_batch` in
+# `SqliteStorageProvider::initialize`.
+rusqlite = { version = "0.37", features = ["bundled"] }
 
 [dev-dependencies]
 serde_json = { version = "1.0" }

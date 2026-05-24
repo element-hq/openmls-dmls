@@ -10,7 +10,7 @@ use crate::{
     framing::{MlsMessageBodyIn, MlsMessageOut, ProcessedMessage, ProtocolMessage},
     group::{
         dmls::dmls_message::{DmlsMessageIn, DmlsMessageOut},
-        AddMembersError, ProcessMessageError, SelfUpdateError,
+        AddMembersError, CreateMessageError, ProcessMessageError, SelfUpdateError,
     },
     prelude::{group_info::GroupInfo, KeyPackage, LeafNodeParameters, Welcome},
     storage::OpenMlsProvider,
@@ -117,5 +117,25 @@ impl DmlsGroup {
         let provider = provider.provider_for_epoch(epoch.clone());
         self.0.clear_pending_commit(provider.storage())?;
         Ok(())
+    }
+
+    /// Encrypt an application message under the current DMLS epoch.
+    ///
+    /// Wrapper around [`MlsGroup::create_message`] that routes through the
+    /// epoch-partitioned storage provider — same pattern as
+    /// [`Self::self_update`] and [`Self::add_members`]. The application
+    /// message itself is *not* wrapped in [`DmlsMessageOut`] (only commits /
+    /// welcomes are), so the caller must convey the current epoch ID
+    /// separately on the wire if the receiving end needs it to load the
+    /// right epoch's storage slice.
+    pub fn create_message<Provider: OpenDmlsProvider>(
+        &mut self,
+        provider: &Provider,
+        signer: &impl Signer,
+        message: &[u8],
+    ) -> Result<MlsMessageOut, CreateMessageError> {
+        let epoch = self.derive_epoch_id(provider.crypto()).unwrap();
+        let provider = provider.provider_for_epoch(epoch);
+        self.0.create_message(&provider, signer, message)
     }
 }
