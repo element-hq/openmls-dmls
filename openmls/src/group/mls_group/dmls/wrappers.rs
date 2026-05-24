@@ -7,10 +7,12 @@ use thiserror::Error;
 use crate::group::mls_group::MlsGroup;
 
 use crate::{
+    binary_tree::array_representation::LeafNodeIndex,
     framing::{MlsMessageBodyIn, MlsMessageOut, ProcessedMessage, ProtocolMessage},
     group::{
         dmls::dmls_message::{DmlsMessageIn, DmlsMessageOut},
-        AddMembersError, CreateMessageError, ProcessMessageError, SelfUpdateError,
+        AddMembersError, CreateMessageError, ProcessMessageError, RemoveMembersError,
+        SelfUpdateError,
     },
     messages::proposals::{Proposal, UpdateOtherProposal},
     prelude::{group_info::GroupInfo, KeyPackage, LeafNodeParameters, Welcome},
@@ -59,6 +61,29 @@ impl DmlsGroup {
         let provider = provider.provider_for_epoch(epoch.clone());
         let (mls_message, welcome, group_info) =
             self.0.add_members(&provider, signer, key_packages)?;
+        let dmls_message = DmlsMessageOut {
+            epoch,
+            message: mls_message,
+        };
+        Ok((dmls_message, welcome, group_info))
+    }
+
+    /// Remove members from the group by leaf index. Mirrors
+    /// [`Self::add_members`] but for the Remove side.
+    #[allow(clippy::type_complexity)]
+    pub fn remove_members<Provider: OpenDmlsProvider>(
+        &mut self,
+        provider: &Provider,
+        signer: &impl Signer,
+        members: &[LeafNodeIndex],
+    ) -> Result<
+        (DmlsMessageOut, Option<MlsMessageOut>, Option<GroupInfo>),
+        RemoveMembersError<<Provider as OpenMlsProvider>::StorageError>,
+    > {
+        let epoch = self.derive_epoch_id(provider.crypto()).unwrap();
+        let provider = provider.provider_for_epoch(epoch.clone());
+        let (mls_message, welcome, group_info) =
+            self.0.remove_members(&provider, signer, members)?;
         let dmls_message = DmlsMessageOut {
             epoch,
             message: mls_message,
@@ -158,6 +183,64 @@ impl DmlsGroup {
             .add_proposals(update_others.into_iter().map(Proposal::UpdateOther))
             .leaf_node_parameters(leaf_node_parameters)
             .consume_proposal_store(false)
+            .load_psks(provider.storage())?
+            .build(provider.rand(), provider.crypto(), signer, |_| true)?
+            .stage_commit(&provider)?;
+
+        let (message, welcome, group_info) = bundle.into_contents();
+        let dmls_message = DmlsMessageOut { epoch, message };
+        Ok(DmlsCommitMessageBundle {
+            dmls_message,
+            welcome,
+            group_info,
+        })
+    }
+
+    /// Build a single fork-resolving / membership-changing commit that may
+    /// include any combination of Add proposals, Remove proposals, and
+    /// UpdateOther proposals, while also refreshing the committer's own
+    /// leaf.
+    ///
+    /// More general counterpart to [`Self::commit_with_update_others`]:
+    /// where that takes only UpdateOther proposals, this also accepts
+    /// `key_packages_to_add` (one new member per element) and
+    /// `leaf_indices_to_remove` (one member removed per element). Used by
+    /// the matrix-sdk-mls policy layer's `resolve()` to atomically apply
+    /// any queued add_member / remove_member calls plus any fork-merge
+    /// UpdateOther proposals — all in one commit, one new MLS epoch.
+    ///
+    /// Welcomes are bundled into a single `MlsMessageOut` (one Welcome
+    /// envelope covering all invitees, as openmls always returns).
+    #[allow(clippy::too_many_arguments)]
+    pub fn commit_with_membership_changes<Provider: OpenDmlsProvider>(
+        &mut self,
+        provider: &Provider,
+        signer: &impl Signer,
+        key_packages_to_add: Vec<KeyPackage>,
+        leaf_indices_to_remove: Vec<LeafNodeIndex>,
+        update_others: Vec<UpdateOtherProposal>,
+        leaf_node_parameters: LeafNodeParameters,
+    ) -> Result<DmlsCommitMessageBundle, SelfUpdateError<<Provider as OpenMlsProvider>::StorageError>>
+    {
+        let epoch = self.derive_epoch_id(provider.crypto()).unwrap();
+        let provider = provider.provider_for_epoch(epoch.clone());
+
+        // Build via commit_builder so all proposal types coexist in one
+        // commit. consume_proposal_store(false): only our inline proposals.
+        // force_self_update(true) matches MlsGroup::add_members's default —
+        // always rotate the committer's leaf alongside membership changes
+        // (gives the resulting tree a valid UpdatePath even for add-only
+        // commits and supplies fresh entropy on every commit, matching the
+        // matrix-dmls "every resolve self-updates" pattern).
+        let bundle = self
+            .0
+            .commit_builder()
+            .propose_adds(key_packages_to_add)
+            .propose_removals(leaf_indices_to_remove)
+            .add_proposals(update_others.into_iter().map(Proposal::UpdateOther))
+            .leaf_node_parameters(leaf_node_parameters)
+            .consume_proposal_store(false)
+            .force_self_update(true)
             .load_psks(provider.storage())?
             .build(provider.rand(), provider.crypto(), signer, |_| true)?
             .stage_commit(&provider)?;
