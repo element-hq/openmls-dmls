@@ -378,6 +378,17 @@ impl ProposalOrRefIn {
     /// proposal list. Used by the [`crate::messages::proposals::UpdateOtherProposal`]
     /// DMLS extension, whose validator needs the commit's `group_id` to
     /// bind the LeafNode signature to the right tree position.
+    ///
+    /// NB: upstream openmls hardcodes `None` here, which is also how it
+    /// encodes the MLS spec invariant that an [`ProposalIn::Update`]
+    /// proposal appearing inline in a commit is always invalid (MLS valsem
+    /// 110 / 111: "the committer must not include their own update
+    /// proposal"). The `Update` arm of [`ProposalIn::validate`] relies on
+    /// `sender_context.ok_or(...)` to short-circuit with
+    /// [`ValidationError::CommitterIncludedOwnUpdate`] for exactly that
+    /// case. So we must preserve `None` for [`ProposalIn::Update`] (and
+    /// every other non-UpdateOther variant) — only [`ProposalIn::UpdateOther`]
+    /// gets the threaded sender_context.
     pub(crate) fn validate(
         self,
         crypto: &impl OpenMlsCrypto,
@@ -386,9 +397,20 @@ impl ProposalOrRefIn {
         protocol_version: ProtocolVersion,
     ) -> Result<ProposalOrRef, ValidationError> {
         Ok(match self {
-            ProposalOrRefIn::Proposal(proposal_in) => ProposalOrRef::Proposal(
-                proposal_in.validate(crypto, ciphersuite, sender_context, protocol_version)?,
-            ),
+            ProposalOrRefIn::Proposal(proposal_in) => {
+                let sc_for_validation = match &proposal_in {
+                    ProposalIn::UpdateOther(_) => sender_context,
+                    _ => None,
+                };
+                ProposalOrRef::Proposal(
+                    proposal_in.validate(
+                        crypto,
+                        ciphersuite,
+                        sc_for_validation,
+                        protocol_version,
+                    )?,
+                )
+            }
             ProposalOrRefIn::Reference(reference) => ProposalOrRef::Reference(reference),
         })
     }
