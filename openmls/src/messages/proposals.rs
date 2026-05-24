@@ -80,6 +80,11 @@ pub enum ProposalType {
     GroupContextExtensions,
     AppAck,
     SelfRemove,
+    /// Decentralised MLS: update another member's leaf in place (without
+    /// triggering a Welcome or blanking the path), used when reconciling
+    /// forks where the same owner has differing leaves with differing
+    /// [`crate::extensions::GenerationExtension`] generations.
+    UpdateOther,
     Custom(u16),
 }
 
@@ -95,7 +100,10 @@ impl ProposalType {
             | ProposalType::Reinit
             | ProposalType::ExternalInit
             | ProposalType::GroupContextExtensions => true,
-            ProposalType::SelfRemove | ProposalType::AppAck | ProposalType::Custom(_) => false,
+            ProposalType::SelfRemove
+            | ProposalType::AppAck
+            | ProposalType::UpdateOther
+            | ProposalType::Custom(_) => false,
         }
     }
 }
@@ -148,6 +156,7 @@ impl ProposalType {
                 | Self::ExternalInit
                 | Self::GroupContextExtensions
                 | Self::SelfRemove
+                | Self::UpdateOther
         )
     }
 }
@@ -164,6 +173,7 @@ impl From<u16> for ProposalType {
             7 => ProposalType::GroupContextExtensions,
             8 => ProposalType::AppAck,
             0x000c => ProposalType::SelfRemove,
+            0xfd02 => ProposalType::UpdateOther,
             other => ProposalType::Custom(other),
         }
     }
@@ -181,6 +191,7 @@ impl From<ProposalType> for u16 {
             ProposalType::GroupContextExtensions => 7,
             ProposalType::AppAck => 8,
             ProposalType::SelfRemove => 0x000c,
+            ProposalType::UpdateOther => 0xfd02,
             ProposalType::Custom(id) => id,
         }
     }
@@ -223,6 +234,9 @@ pub enum Proposal {
     AppAck(AppAckProposal),
     // A SelfRemove proposal is an empty struct.
     SelfRemove,
+    /// Decentralised MLS: replace another member's [`LeafNode`] in place. See
+    /// [`UpdateOtherProposal`] and [`ProposalType::UpdateOther`].
+    UpdateOther(UpdateOtherProposal),
     Custom(CustomProposal),
 }
 
@@ -239,6 +253,7 @@ impl Proposal {
             Proposal::GroupContextExtensions(_) => ProposalType::GroupContextExtensions,
             Proposal::AppAck(_) => ProposalType::AppAck,
             Proposal::SelfRemove => ProposalType::SelfRemove,
+            Proposal::UpdateOther(_) => ProposalType::UpdateOther,
             Proposal::Custom(CustomProposal {
                 proposal_type,
                 payload: _,
@@ -259,8 +274,12 @@ impl Proposal {
         match (self, new_proposal) {
             // Updates have the lowest priority.
             (Proposal::Update(_), _) => true,
-            // Removes have a higher priority than Updates.
-            (Proposal::Remove(_), Proposal::Update(_)) => false,
+            // UpdateOther shares Update's priority class: it merely refreshes a
+            // member's leaf in place during fork-merge, so it loses to Remove
+            // and to a later UpdateOther/Update on the same member.
+            (Proposal::UpdateOther(_), _) => true,
+            // Removes have a higher priority than Updates / UpdateOthers.
+            (Proposal::Remove(_), Proposal::Update(_) | Proposal::UpdateOther(_)) => false,
             // Later Removes trump earlier Removes
             (Proposal::Remove(_), Proposal::Remove(_)) => true,
             // SelfRemoves have the highest priority.
@@ -316,6 +335,45 @@ pub struct UpdateProposal {
 
 impl UpdateProposal {
     /// Returns a reference to the leaf node in the proposal.
+    pub fn leaf_node(&self) -> &LeafNode {
+        &self.leaf_node
+    }
+}
+
+/// UpdateOther Proposal.
+///
+/// A UpdateOther proposal is a Decentralised MLS extension that replaces the
+/// [`LeafNode`] of a different member (not the sender) in place, using a
+/// freshly-signed leaf produced by that owner. It is used when reconciling
+/// concurrent forks during DMLS fork-merge: if the same owner appears in two
+/// different extremities with different [`crate::extensions::GenerationExtension`]
+/// generations, the merger can swap the older leaf for the newer one without
+/// blanking the path or sending a Welcome (which a Remove+Add would require).
+///
+/// ```c
+/// struct {
+///     uint32 member;
+///     LeafNode leaf_node;
+/// } UpdateOther;
+/// ```
+#[derive(Debug, PartialEq, Eq, Clone, Serialize, Deserialize, TlsSerialize, TlsSize)]
+pub struct UpdateOtherProposal {
+    pub(crate) member: LeafNodeIndex,
+    pub(crate) leaf_node: LeafNode,
+}
+
+impl UpdateOtherProposal {
+    /// Returns the leaf index targeted by this proposal and the new leaf node.
+    pub fn updated(&self) -> (&LeafNodeIndex, &LeafNode) {
+        (&self.member, &self.leaf_node)
+    }
+
+    /// Returns the leaf index targeted by this proposal.
+    pub fn member(&self) -> LeafNodeIndex {
+        self.member
+    }
+
+    /// Returns a reference to the new leaf node in the proposal.
     pub fn leaf_node(&self) -> &LeafNode {
         &self.leaf_node
     }

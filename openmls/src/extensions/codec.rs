@@ -4,8 +4,8 @@ use tls_codec::{Deserialize, DeserializeBytes, Serialize, Size, VLBytes};
 
 use crate::extensions::{
     ApplicationIdExtension, Extension, ExtensionType, ExternalPubExtension,
-    ExternalSendersExtension, RatchetTreeExtension, RequiredCapabilitiesExtension,
-    UnknownExtension,
+    ExternalSendersExtension, GenerationExtension, RatchetTreeExtension,
+    RequiredCapabilitiesExtension, UnknownExtension,
 };
 
 use super::last_resort::LastResortExtension;
@@ -37,6 +37,7 @@ impl Size for Extension {
             Extension::ExternalPub(e) => e.tls_serialized_len(),
             Extension::ExternalSenders(e) => e.tls_serialized_len(),
             Extension::LastResort(e) => e.tls_serialized_len(),
+            Extension::Generation(e) => e.tls_serialized_len(),
             Extension::Unknown(_, e) => e.0.len(),
         };
 
@@ -69,6 +70,7 @@ impl Serialize for Extension {
             Extension::ExternalPub(e) => e.tls_serialize(&mut extension_data),
             Extension::ExternalSenders(e) => e.tls_serialize(&mut extension_data),
             Extension::LastResort(e) => e.tls_serialize(&mut extension_data),
+            Extension::Generation(e) => e.tls_serialize(&mut extension_data),
             Extension::Unknown(_, e) => extension_data
                 .write_all(e.0.as_slice())
                 .map(|_| e.0.len())
@@ -117,6 +119,9 @@ impl Deserialize for Extension {
             ),
             ExtensionType::LastResort => {
                 Extension::LastResort(LastResortExtension::tls_deserialize(&mut extension_data)?)
+            }
+            ExtensionType::Generation => {
+                Extension::Generation(GenerationExtension::tls_deserialize(&mut extension_data)?)
             }
             ExtensionType::Unknown(unknown) => {
                 Extension::Unknown(unknown, UnknownExtension(extension_data.to_vec()))

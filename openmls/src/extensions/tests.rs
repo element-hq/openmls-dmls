@@ -377,3 +377,111 @@ fn last_resort_extension() {
         .expect("error retrieving key package")
         .expect("key package does not exist");
 }
+
+// ---------------------------------------------------------------------------
+// DMLS port: Generation extension round-trip tests
+// ---------------------------------------------------------------------------
+
+/// Sanity check that the inner [`GenerationExtension`] struct round-trips
+/// through TLS serialisation: encode → decode → equal.
+#[test]
+fn generation_extension_roundtrip_inner() {
+    let group_id = GroupId::from_slice(b"test-group-1");
+    let original = GenerationExtension::new(7, &group_id);
+
+    let bytes = original
+        .tls_serialize_detached()
+        .expect("serialising GenerationExtension should not fail");
+    let decoded = GenerationExtension::tls_deserialize(&mut bytes.as_slice())
+        .expect("deserialising GenerationExtension should not fail");
+
+    assert_eq!(decoded.generation(), 7);
+    assert_eq!(decoded.group_id(), &group_id);
+    assert_eq!(decoded, original);
+}
+
+/// Round-trip the [`GenerationExtension`] through the [`Extension`] enum
+/// wrapper, verifying that the extension type id (0xfd01) is laid out
+/// correctly on the wire and that the variant is preserved on decode.
+#[test]
+fn generation_extension_roundtrip_via_enum() {
+    let group_id = GroupId::from_slice(b"dmls/example-room");
+    let ext = Extension::Generation(GenerationExtension::new(42, &group_id));
+
+    // The wire format is: 2-byte ExtensionType (0xfd01) + VLBytes-wrapped inner.
+    let bytes = ext
+        .tls_serialize_detached()
+        .expect("serialising Extension should not fail");
+    assert_eq!(&bytes[..2], &[0xfd, 0x01], "extension type id mismatch");
+
+    let decoded = Extension::tls_deserialize(&mut bytes.as_slice())
+        .expect("deserialising Extension should not fail");
+    match decoded {
+        Extension::Generation(g) => {
+            assert_eq!(g.generation(), 42);
+            assert_eq!(g.group_id(), &group_id);
+        }
+        other => panic!("expected Extension::Generation, got {:?}", other),
+    }
+}
+
+/// Verify the [`Extensions`] container picks up Generation via its accessor
+/// and that the `as_generation_extension` introspection works.
+#[test]
+fn generation_extension_in_extensions_list() {
+    let group_id = GroupId::from_slice(b"dmls/room-b");
+    let ext = Extension::Generation(GenerationExtension::new(3, &group_id));
+    let extensions = Extensions::single(ext.clone());
+
+    let got = extensions
+        .generation()
+        .expect("Extensions::generation() should find a Generation extension");
+    assert_eq!(got.generation(), 3);
+    assert_eq!(got.group_id(), &group_id);
+
+    // Round-trip the wrapping list too.
+    let bytes = extensions.tls_serialize_detached().expect("serialise");
+    let decoded =
+        Extensions::tls_deserialize(&mut bytes.as_slice()).expect("deserialise");
+    assert_eq!(
+        decoded.generation().expect("Generation survives list round-trip").generation(),
+        3
+    );
+}
+
+/// Round-trip [`ExtensionType::Generation`] through u16 in both directions and
+/// confirm the wire id matches the private-use id 0xfd01 we picked. (uhoreg
+/// used 0xff00 historically; phnx already had test fixtures squatting on
+/// 0xff00 as the canonical "unknown" id, so we picked a different private-use
+/// slot to avoid the collision.)
+#[test]
+fn generation_extension_type_wire_id() {
+    let t = ExtensionType::Generation;
+    let id: u16 = t.into();
+    assert_eq!(id, 0xfd01);
+    assert_eq!(ExtensionType::from(0xfd01u16), ExtensionType::Generation);
+
+    let mut buf = Vec::new();
+    t.tls_serialize(&mut buf).expect("serialise");
+    assert_eq!(buf, vec![0xfd, 0x01]);
+
+    let decoded = ExtensionType::tls_deserialize(&mut buf.as_slice())
+        .expect("deserialise");
+    assert_eq!(decoded, ExtensionType::Generation);
+}
+
+// ---------------------------------------------------------------------------
+// DMLS port: UpdateOther proposal wire-format tests
+// ---------------------------------------------------------------------------
+
+/// Confirm the wire id of [`ProposalType::UpdateOther`] is 0xfd02 (private-use)
+/// and that it survives a u16 round-trip in both directions.
+#[test]
+fn update_other_proposal_type_wire_id() {
+    let t = ProposalType::UpdateOther;
+    let id: u16 = t.into();
+    assert_eq!(id, 0xfd02);
+    assert_eq!(ProposalType::from(0xfd02u16), ProposalType::UpdateOther);
+    assert!(t.is_path_required());
+    assert!(!t.is_default(), "UpdateOther is a DMLS extension, not default");
+}

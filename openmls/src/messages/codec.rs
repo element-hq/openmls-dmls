@@ -9,7 +9,7 @@ use super::{
         AppAckProposal, ExternalInitProposal, GroupContextExtensionProposal, PreSharedKeyProposal,
         Proposal, ProposalType, ReInitProposal, RemoveProposal,
     },
-    proposals_in::{AddProposalIn, ProposalIn, UpdateProposalIn},
+    proposals_in::{AddProposalIn, ProposalIn, UpdateOtherProposalIn, UpdateProposalIn},
     CustomProposal,
 };
 
@@ -26,6 +26,7 @@ impl Size for Proposal {
                 Proposal::GroupContextExtensions(p) => p.tls_serialized_len(),
                 Proposal::AppAck(p) => p.tls_serialized_len(),
                 Proposal::SelfRemove => 0,
+                Proposal::UpdateOther(p) => p.tls_serialized_len(),
                 Proposal::Custom(p) => p.payload().tls_serialized_len(),
             }
     }
@@ -44,6 +45,7 @@ impl Serialize for Proposal {
             Proposal::GroupContextExtensions(p) => p.tls_serialize(writer),
             Proposal::AppAck(p) => p.tls_serialize(writer),
             Proposal::SelfRemove => Ok(0),
+            Proposal::UpdateOther(p) => p.tls_serialize(writer),
             Proposal::Custom(p) => p.payload().tls_serialize(writer),
         }
         .map(|l| written + l)
@@ -63,6 +65,7 @@ impl Size for &ProposalIn {
                 ProposalIn::GroupContextExtensions(p) => p.tls_serialized_len(),
                 ProposalIn::AppAck(p) => p.tls_serialized_len(),
                 ProposalIn::SelfRemove => 0,
+                ProposalIn::UpdateOther(p) => p.tls_serialized_len(),
                 ProposalIn::Custom(p) => p.payload().tls_serialized_len(),
             }
     }
@@ -87,6 +90,7 @@ impl Serialize for &ProposalIn {
             ProposalIn::GroupContextExtensions(p) => p.tls_serialize(writer),
             ProposalIn::AppAck(p) => p.tls_serialize(writer),
             ProposalIn::SelfRemove => Ok(0),
+            ProposalIn::UpdateOther(p) => p.tls_serialize(writer),
             ProposalIn::Custom(p) => p.payload().tls_serialize(writer),
         }
         .map(|l| written + l)
@@ -121,6 +125,9 @@ impl Deserialize for ProposalIn {
             ),
             ProposalType::AppAck => ProposalIn::AppAck(AppAckProposal::tls_deserialize(bytes)?),
             ProposalType::SelfRemove => ProposalIn::SelfRemove,
+            ProposalType::UpdateOther => {
+                ProposalIn::UpdateOther(UpdateOtherProposalIn::tls_deserialize(bytes)?)
+            }
             ProposalType::Custom(_) => {
                 let payload = Vec::<u8>::tls_deserialize(bytes)?;
                 let custom_proposal = CustomProposal::new(proposal_type.into(), payload);

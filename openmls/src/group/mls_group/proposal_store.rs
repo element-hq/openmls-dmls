@@ -511,6 +511,16 @@ impl ProposalQueue {
                     };
                     register_member_specific_proposal(*removed, queued_proposal);
                 }
+                Proposal::UpdateOther(ref update_other) => {
+                    // DMLS: register UpdateOther against the *target* leaf, not
+                    // the sender. It cannot target the sender's own leaf — that
+                    // is a malformed commit and is rejected by application-layer
+                    // validation. We treat it as member-specific so it competes
+                    // with any Update/Remove proposals on the same leaf via the
+                    // `has_lower_priority_than` resolution logic.
+                    let target = update_other.member();
+                    register_member_specific_proposal(target, queued_proposal);
+                }
                 Proposal::Custom(_) => {
                     // Other/unknown proposals are always considered valid and
                     // have to be checked by the application instead.
@@ -642,6 +652,16 @@ impl ProposalQueue {
                         return Err(ProposalQueueError::SelfRemoveFromNonMember);
                     };
                     register_member_specific_proposal(*removed, queued_proposal);
+                }
+                Proposal::UpdateOther(ref update_other) => {
+                    // DMLS: register UpdateOther against the *target* leaf, not
+                    // the sender. It cannot target the sender's own leaf — that
+                    // is a malformed commit and is rejected by application-layer
+                    // validation. We treat it as member-specific so it competes
+                    // with any Update/Remove proposals on the same leaf via the
+                    // `has_lower_priority_than` resolution logic.
+                    let target = update_other.member();
+                    register_member_specific_proposal(target, queued_proposal);
                 }
                 Proposal::Custom(_) => {
                     // Other/unknown proposals are always considered valid and

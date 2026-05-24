@@ -33,6 +33,7 @@ mod application_id_extension;
 mod codec;
 mod external_pub_extension;
 mod external_sender_extension;
+mod generation_extension;
 mod last_resort;
 mod ratchet_tree_extension;
 mod required_capabilities;
@@ -47,6 +48,7 @@ pub use external_pub_extension::ExternalPubExtension;
 pub use external_sender_extension::{
     ExternalSender, ExternalSendersExtension, SenderExtensionIndex,
 };
+pub use generation_extension::GenerationExtension;
 pub use last_resort::LastResortExtension;
 pub use ratchet_tree_extension::RatchetTreeExtension;
 pub use required_capabilities::RequiredCapabilitiesExtension;
@@ -99,6 +101,12 @@ pub enum ExtensionType {
     /// scenario.
     LastResort,
 
+    /// The generation extension marks a KeyPackage / LeafNode with a
+    /// monotonically-increasing generation counter for a specific group. Used
+    /// by Decentralised MLS to identify the most recent KeyPackage of an owner
+    /// across forks (private-use id 0xfd01).
+    Generation,
+
     /// A currently unknown extension type.
     Unknown(u16),
 }
@@ -112,7 +120,9 @@ impl ExtensionType {
             | ExtensionType::RequiredCapabilities
             | ExtensionType::ExternalPub
             | ExtensionType::ExternalSenders => true,
-            ExtensionType::LastResort | ExtensionType::Unknown(_) => false,
+            ExtensionType::LastResort
+            | ExtensionType::Generation
+            | ExtensionType::Unknown(_) => false,
         }
     }
 
@@ -126,7 +136,7 @@ impl ExtensionType {
             | ExtensionType::RequiredCapabilities
             | ExtensionType::ExternalPub
             | ExtensionType::ExternalSenders => Some(false),
-            ExtensionType::ApplicationId => Some(true),
+            ExtensionType::ApplicationId | ExtensionType::Generation => Some(true),
             ExtensionType::Unknown(_) => None,
         }
     }
@@ -179,6 +189,7 @@ impl From<u16> for ExtensionType {
             4 => ExtensionType::ExternalPub,
             5 => ExtensionType::ExternalSenders,
             10 => ExtensionType::LastResort,
+            0xfd01 => ExtensionType::Generation,
             unknown => ExtensionType::Unknown(unknown),
         }
     }
@@ -193,6 +204,7 @@ impl From<ExtensionType> for u16 {
             ExtensionType::ExternalPub => 4,
             ExtensionType::ExternalSenders => 5,
             ExtensionType::LastResort => 10,
+            ExtensionType::Generation => 0xfd01,
             ExtensionType::Unknown(unknown) => unknown,
         }
     }
@@ -231,6 +243,9 @@ pub enum Extension {
 
     /// A [`LastResortExtension`]
     LastResort(LastResortExtension),
+
+    /// A [`GenerationExtension`]
+    Generation(GenerationExtension),
 
     /// A currently unknown extension.
     Unknown(u16, UnknownExtension),
@@ -423,6 +438,15 @@ impl Extensions {
             })
     }
 
+    /// Get a reference to the [`GenerationExtension`] if there is any.
+    pub fn generation(&self) -> Option<&GenerationExtension> {
+        self.find_by_type(ExtensionType::Generation)
+            .and_then(|e| match e {
+                Extension::Generation(e) => Some(e),
+                _ => None,
+            })
+    }
+
     /// Get a reference to the [`UnknownExtension`] with the given type id, if there is any.
     pub fn unknown(&self, extension_type_id: u16) -> Option<&UnknownExtension> {
         let extension_type: ExtensionType = extension_type_id.into();
@@ -502,6 +526,18 @@ impl Extension {
         }
     }
 
+    /// Get a reference to this extension as [`GenerationExtension`].
+    /// Returns an [`ExtensionError::InvalidExtensionType`] error if called on
+    /// an [`Extension`] that's not a [`GenerationExtension`].
+    pub fn as_generation_extension(&self) -> Result<&GenerationExtension, ExtensionError> {
+        match self {
+            Self::Generation(e) => Ok(e),
+            _ => Err(ExtensionError::InvalidExtensionType(
+                "This is not a GenerationExtension".into(),
+            )),
+        }
+    }
+
     /// Returns the [`ExtensionType`]
     #[inline]
     pub const fn extension_type(&self) -> ExtensionType {
@@ -512,6 +548,7 @@ impl Extension {
             Extension::ExternalPub(_) => ExtensionType::ExternalPub,
             Extension::ExternalSenders(_) => ExtensionType::ExternalSenders,
             Extension::LastResort(_) => ExtensionType::LastResort,
+            Extension::Generation(_) => ExtensionType::Generation,
             Extension::Unknown(kind, _) => ExtensionType::Unknown(*kind),
         }
     }

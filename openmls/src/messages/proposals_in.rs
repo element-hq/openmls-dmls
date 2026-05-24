@@ -20,10 +20,12 @@ use super::{
     proposals::{
         AddProposal, AppAckProposal, ExternalInitProposal, GroupContextExtensionProposal,
         PreSharedKeyProposal, Proposal, ProposalOrRef, ProposalType, ReInitProposal,
-        RemoveProposal, UpdateProposal,
+        RemoveProposal, UpdateOtherProposal, UpdateProposal,
     },
     CustomProposal,
 };
+
+use crate::binary_tree::array_representation::LeafNodeIndex;
 
 /// Proposal.
 ///
@@ -62,6 +64,8 @@ pub enum ProposalIn {
     AppAck(AppAckProposal),
     // A SelfRemove proposal is an empty struct.
     SelfRemove,
+    /// Decentralised MLS: see [`UpdateOtherProposal`].
+    UpdateOther(UpdateOtherProposalIn),
     Custom(CustomProposal),
 }
 
@@ -78,6 +82,7 @@ impl ProposalIn {
             ProposalIn::GroupContextExtensions(_) => ProposalType::GroupContextExtensions,
             ProposalIn::AppAck(_) => ProposalType::AppAck,
             ProposalIn::SelfRemove => ProposalType::SelfRemove,
+            ProposalIn::UpdateOther(_) => ProposalType::UpdateOther,
             ProposalIn::Custom(custom_proposal) => {
                 ProposalType::Custom(custom_proposal.proposal_type())
             }
@@ -115,6 +120,11 @@ impl ProposalIn {
             }
             ProposalIn::AppAck(app_ack) => Proposal::AppAck(app_ack),
             ProposalIn::SelfRemove => Proposal::SelfRemove,
+            ProposalIn::UpdateOther(update_other) => {
+                let sender_context =
+                    sender_context.ok_or(ValidationError::InvalidSenderType)?;
+                Proposal::UpdateOther(update_other.validate(crypto, ciphersuite, sender_context)?)
+            }
             ProposalIn::Custom(custom) => Proposal::Custom(custom),
         })
     }
@@ -226,6 +236,80 @@ impl UpdateProposalIn {
     }
 }
 
+/// UpdateOther Proposal (incoming/unverified).
+///
+/// A UpdateOther proposal is a Decentralised MLS extension that replaces the
+/// [`LeafNode`] of a different member (not the sender), in place, using a
+/// freshly-signed leaf produced by that owner. See [`UpdateOtherProposal`].
+///
+/// ```c
+/// struct {
+///     uint32 member;
+///     LeafNode leaf_node;
+/// } UpdateOther;
+/// ```
+#[derive(
+    Debug,
+    PartialEq,
+    Eq,
+    Clone,
+    Serialize,
+    Deserialize,
+    TlsDeserialize,
+    TlsDeserializeBytes,
+    TlsSerialize,
+    TlsSize,
+)]
+pub struct UpdateOtherProposalIn {
+    member: LeafNodeIndex,
+    leaf_node: LeafNodeIn,
+}
+
+impl UpdateOtherProposalIn {
+    /// Returns a [`UpdateOtherProposal`] after successful validation.
+    ///
+    /// Validates that the embedded leaf node is signed by its claimed owner at
+    /// the targeted leaf index (i.e. the LeafNode was produced for that
+    /// position). DMLS-layer freshness invariants — that the proposed leaf's
+    /// [`crate::extensions::GenerationExtension`] strictly exceeds the
+    /// generation of the leaf it is replacing, and that the embedded `group_id`
+    /// matches the group the commit is targeting — are enforced by the
+    /// application layer (e.g. a DMLS group wrapper), not at protocol level.
+    pub(crate) fn validate(
+        self,
+        crypto: &impl OpenMlsCrypto,
+        ciphersuite: Ciphersuite,
+        sender_context: SenderContext,
+    ) -> Result<UpdateOtherProposal, ValidationError> {
+        let leaf_node = match self.leaf_node.into_verifiable_leaf_node() {
+            VerifiableLeafNode::Update(mut leaf_node) => {
+                let group_id = match sender_context {
+                    SenderContext::Member((group_id, _)) => group_id,
+                    SenderContext::ExternalCommit((group_id, _)) => group_id,
+                };
+                // Bind the leaf-node signature verification to the *target*
+                // leaf position from the proposal payload — not the sender's
+                // leaf — since this proposal swaps a different member's leaf.
+                leaf_node.add_tree_position(TreePosition::new(group_id, self.member));
+                let pk = &leaf_node
+                    .signature_key()
+                    .clone()
+                    .into_signature_public_key_enriched(ciphersuite.signature_algorithm());
+
+                leaf_node
+                    .verify(crypto, pk)
+                    .map_err(|_| ValidationError::InvalidLeafNodeSignature)?
+            }
+            _ => return Err(ValidationError::InvalidLeafNodeSourceType),
+        };
+
+        Ok(UpdateOtherProposal {
+            member: self.member,
+            leaf_node,
+        })
+    }
+}
+
 // Crate-only types
 
 /// Type of Proposal, either by value or by reference.
@@ -296,6 +380,25 @@ impl From<UpdateProposalIn> for crate::messages::proposals::UpdateProposal {
     }
 }
 
+#[cfg(any(feature = "test-utils", test))]
+impl From<UpdateOtherProposalIn> for crate::messages::proposals::UpdateOtherProposal {
+    fn from(value: UpdateOtherProposalIn) -> Self {
+        Self {
+            member: value.member,
+            leaf_node: value.leaf_node.into(),
+        }
+    }
+}
+
+impl From<crate::messages::proposals::UpdateOtherProposal> for UpdateOtherProposalIn {
+    fn from(value: crate::messages::proposals::UpdateOtherProposal) -> Self {
+        Self {
+            member: value.member,
+            leaf_node: value.leaf_node.into(),
+        }
+    }
+}
+
 impl From<crate::messages::proposals::UpdateProposal> for UpdateProposalIn {
     fn from(value: crate::messages::proposals::UpdateProposal) -> Self {
         Self {
@@ -319,6 +422,7 @@ impl From<ProposalIn> for crate::messages::proposals::Proposal {
             }
             ProposalIn::AppAck(app_ack) => Self::AppAck(app_ack),
             ProposalIn::SelfRemove => Self::SelfRemove,
+            ProposalIn::UpdateOther(update_other) => Self::UpdateOther(update_other.into()),
             ProposalIn::Custom(other) => Self::Custom(other),
         }
     }
@@ -338,6 +442,7 @@ impl From<crate::messages::proposals::Proposal> for ProposalIn {
             }
             Proposal::AppAck(app_ack) => Self::AppAck(app_ack),
             Proposal::SelfRemove => Self::SelfRemove,
+            Proposal::UpdateOther(update_other) => Self::UpdateOther(update_other.into()),
             Proposal::Custom(other) => Self::Custom(other),
         }
     }
