@@ -201,6 +201,13 @@ pub(crate) struct CommitIn {
 }
 
 impl CommitIn {
+    /// Read-only access to the proposal list. Used by the DMLS-port
+    /// machinery in `MlsGroup::read_decryption_keypairs` to peek at inline
+    /// UpdateOther proposals before path-decryption (see that function).
+    pub(crate) fn proposals_ref(&self) -> &[ProposalOrRefIn] {
+        &self.proposals
+    }
+
     pub(crate) fn unverified_credential(&self) -> Option<CredentialWithKey> {
         self.path.as_ref().map(|p| {
             let credential = p.leaf_node().credential().clone();

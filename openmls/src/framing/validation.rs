@@ -261,6 +261,13 @@ impl UnverifiedMessage {
     pub(crate) fn content_type(&self) -> ContentType {
         self.verifiable_content.content_type()
     }
+
+    /// Read-only access to the verifiable content. Used by the DMLS-port
+    /// machinery in `MlsGroup::read_decryption_keypairs` to peek at inline
+    /// commit proposals before path-decryption.
+    pub(crate) fn verifiable_content(&self) -> &VerifiableAuthenticatedContentIn {
+        &self.verifiable_content
+    }
 }
 
 /// A message that has passed all syntax and semantics checks.

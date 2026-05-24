@@ -72,8 +72,14 @@ impl<EncryptionKeyPair: Entity<STORAGE_PROVIDER_VERSION>>
         public_key: &EncryptionKey,
         epoch_id: &[u8],
     ) -> Result<(), rusqlite::Error> {
+        // `OR IGNORE`: the table's PRIMARY KEY is `public_key`; the same
+        // pub key can show up multiple times in this codepath (clone
+        // operations, the DMLS-port `store_epoch_keypairs` mirror, etc.)
+        // and we don't want to fail on duplicates — the keypair material
+        // is the same in every write because the public key uniquely
+        // determines the private key.
         connection.execute(
-            "INSERT INTO openmls_encryption_keys (public_key, key_pair, provider_version, dmls_epoch_id) 
+            "INSERT OR IGNORE INTO openmls_encryption_keys (public_key, key_pair, provider_version, dmls_epoch_id)
             VALUES (?1, ?2, ?3, ?4)",
             params![
                 KeyRefWrapper::<C, _>(public_key, PhantomData),

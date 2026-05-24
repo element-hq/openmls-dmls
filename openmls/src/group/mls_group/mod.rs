@@ -672,7 +672,22 @@ impl MlsGroup {
     /// Store the given [`EncryptionKeyPair`]s in the `provider`'s key store
     /// indexed by this group's [`GroupId`] and [`GroupEpoch`].
     ///
-    /// Returns an error if access to the key store fails.
+    /// In addition to the per-(group, epoch, leaf) write to
+    /// `openmls_epoch_keys_pairs`, each keypair is also indexed globally by
+    /// its public key in `openmls_encryption_keys`. This is a DMLS-port
+    /// addition: phnx-dmls-port's slice-agnostic
+    /// `encryption_key_pair` lookup needs the keypair to be in that table for
+    /// the fork-merge case where a receiver is the target of an
+    /// `UpdateOtherProposal` for a leaf whose private key lives in a
+    /// different DMLS storage slice from the one the merger commit is being
+    /// processed against. The per-pub-key write is idempotent in our use
+    /// case (each new HPKE keypair is freshly random; PK conflict can't
+    /// happen on first write); we suppress the storage error if it does
+    /// trigger to remain forwards-compatible with non-DMLS storage
+    /// providers that might enforce uniqueness differently.
+    ///
+    /// Returns an error if access to the per-epoch key store fails (the
+    /// global-index write is best-effort).
     pub(super) fn store_epoch_keypairs<Storage: StorageProvider>(
         &self,
         store: &Storage,
@@ -683,7 +698,17 @@ impl MlsGroup {
             &self.context().epoch(),
             self.own_leaf_index().u32(),
             keypair_references,
-        )
+        )?;
+        // DMLS-port: mirror into the global keypair index so fork-merge
+        // UpdateOther receivers can find OUR own private key for their own
+        // leaf even when the merger commit is being processed against a
+        // base extremity's storage slice. `write_encryption_key_pair`'s
+        // SQL is `INSERT OR IGNORE` so duplicates from later clone steps
+        // are silently absorbed.
+        for kp in keypair_references {
+            let _ = store.write_encryption_key_pair(kp.public_key(), kp);
+        }
+        Ok(())
     }
 
     /// Read the [`EncryptionKeyPair`]s of this group and its current

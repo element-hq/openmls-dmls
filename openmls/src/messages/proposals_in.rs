@@ -266,6 +266,25 @@ pub struct UpdateOtherProposalIn {
 }
 
 impl UpdateOtherProposalIn {
+    /// Returns the target leaf index of this proposal — i.e. the position
+    /// in the tree whose leaf will be replaced (NOT the sender's leaf).
+    /// Used by `MlsGroup::read_decryption_keypairs` to identify proposals
+    /// targeting our own leaf so we can pre-load the corresponding HPKE
+    /// keypair for path decryption.
+    pub(crate) fn member(&self) -> LeafNodeIndex {
+        self.member
+    }
+
+    /// Returns the encryption key of the new leaf-node carried by this
+    /// proposal, peeked from inside the `LeafNodeIn` envelope without
+    /// running the full validation. The key is just a public value; safe
+    /// to surface unconditionally.
+    pub(crate) fn leaf_node_encryption_key(
+        &self,
+    ) -> &crate::treesync::node::encryption_keys::EncryptionKey {
+        self.leaf_node.encryption_key()
+    }
+
     /// Returns a [`UpdateOtherProposal`] after successful validation.
     ///
     /// Validates that the embedded leaf node is signed by its claimed owner at
