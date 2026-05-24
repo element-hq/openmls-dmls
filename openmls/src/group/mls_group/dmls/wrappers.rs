@@ -138,6 +138,7 @@ impl DmlsGroup {
         provider: &Provider,
         signer: &impl Signer,
         update_others: Vec<UpdateOtherProposal>,
+        leaf_node_parameters: LeafNodeParameters,
     ) -> Result<DmlsCommitMessageBundle, SelfUpdateError<<Provider as OpenMlsProvider>::StorageError>>
     {
         let epoch = self.derive_epoch_id(provider.crypto()).unwrap();
@@ -145,13 +146,17 @@ impl DmlsGroup {
 
         // Build a commit on the inner MlsGroup using its commit_builder API:
         // - add_proposals: our inline UpdateOther proposals
-        // - leaf_node_parameters default: rotates the committer's own leaf
+        // - leaf_node_parameters: caller-supplied (used by DMLS fork-merge
+        //   resolvers to carry a bumped `GenerationExtension` on the
+        //   resolver's own leaf alongside the UpdateOther flock; default
+        //   `LeafNodeParameters::default()` is fine when no Generation
+        //   tracking is needed)
         // - consume_proposal_store(false): we want ONLY our inline proposals
         let bundle = self
             .0
             .commit_builder()
             .add_proposals(update_others.into_iter().map(Proposal::UpdateOther))
-            .leaf_node_parameters(LeafNodeParameters::default())
+            .leaf_node_parameters(leaf_node_parameters)
             .consume_proposal_store(false)
             .load_psks(provider.storage())?
             .build(provider.rand(), provider.crypto(), signer, |_| true)?
