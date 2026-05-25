@@ -483,12 +483,17 @@ impl PublicGroup {
     ///  2. the proposed leaf's `signature_key` byte-equals the existing
     ///     leaf's `signature_key`;
     ///  3. the proposed leaf's `credential` byte-equals the existing
-    ///     leaf's `credential`.
+    ///     leaf's `credential`;
+    ///  4. if the proposed leaf carries a
+    ///     [`crate::extensions::GenerationExtension`], its `generation`
+    ///     value is strictly greater than the existing leaf's generation
+    ///     (an absent extension is treated as generation 0); and
+    ///  5. if the proposed leaf carries a `GenerationExtension`, its
+    ///     embedded `group_id` matches this group's `group_id`.
     ///
-    /// The strictly-stronger DMLS freshness checks (Generation must
-    /// monotonically advance; the GenerationExtension's embedded `group_id`
-    /// must match the target group; the target must not equal the sender)
-    /// land in follow-up commits — see `SECURITY_AUDIT.md` CRIT-2 / HIGH-3.
+    /// The remaining DMLS-freshness check (the target must not equal the
+    /// sender) lands in a follow-up commit — see `SECURITY_AUDIT.md`
+    /// HIGH-3.
     pub(crate) fn validate_update_other_proposals(
         &self,
         proposal_queue: &ProposalQueue,
@@ -507,6 +512,45 @@ impl PublicGroup {
 
             if existing_leaf.credential() != new_leaf.credential() {
                 return Err(ProposalValidationError::UpdateOtherIdentityMismatch);
+            }
+
+            // DMLS freshness check — see SECURITY_AUDIT.md CRIT-2.
+            //
+            // The GenerationExtension is what makes fork-merge sound: it
+            // gives the resolver a strict ordering to decide which of the
+            // two-or-more concurrent leaves for the same owner is "the
+            // freshest." Without monotonicity enforcement at protocol
+            // level, a peer could replay an older leaf to roll a victim
+            // back to an HPKE keypair the attacker may have previously
+            // compromised. We enforce here (in addition to whatever the
+            // DMLS-layer wrapper does) so the bound is a protocol
+            // invariant, not a policy-layer recommendation.
+            //
+            // Absent GenerationExtension on either side is treated as
+            // generation 0, matching `leaf_generation` in
+            // matrix-sdk-mls/src/group.rs. The comparison is therefore
+            // "new strictly greater than existing" regardless of presence.
+            let existing_gen = existing_leaf
+                .extensions()
+                .generation()
+                .map(|g| g.generation())
+                .unwrap_or(0);
+            if let Some(new_gen_ext) = new_leaf.extensions().generation() {
+                if new_gen_ext.generation() <= existing_gen {
+                    return Err(ProposalValidationError::UpdateOtherGenerationNotMonotonic);
+                }
+                // The extension's embedded group_id must match the current
+                // group. Otherwise an attacker could lift a fresh leaf
+                // from a peer's *other* group and re-stamp it here,
+                // breaking the cross-fork freshness contract that the
+                // extension is supposed to provide.
+                if new_gen_ext.group_id() != self.group_id() {
+                    return Err(ProposalValidationError::UpdateOtherGenerationGroupIdMismatch);
+                }
+            } else if existing_gen > 0 {
+                // Existing leaf had a Generation; new leaf doesn't =>
+                // implicit downgrade to gen 0. Reject.
+                return Err(ProposalValidationError::UpdateOtherGenerationNotMonotonic);
             }
         }
         Ok(())

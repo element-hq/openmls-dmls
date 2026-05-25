@@ -421,6 +421,26 @@ pub enum ProposalValidationError {
          (signature key or credential) than the existing leaf at the target."
     )]
     UpdateOtherIdentityMismatch,
+    /// DMLS UpdateOther proposal carries a leaf whose
+    /// [`crate::extensions::GenerationExtension`] is not strictly greater
+    /// than the existing leaf's generation. The replacement must monotonically
+    /// advance the generation counter (gen 0 == no extension); equal or lower
+    /// generations would allow downgrade / rollback to a stale leaf.
+    #[error(
+        "UpdateOther proposal's new leaf's GenerationExtension is not \
+         strictly greater than the existing leaf's generation."
+    )]
+    UpdateOtherGenerationNotMonotonic,
+    /// DMLS UpdateOther proposal carries a leaf whose
+    /// [`crate::extensions::GenerationExtension`] is bound to a different
+    /// group than the one this commit is targeting. The extension is meant
+    /// to be group-scoped; cross-group binding would let a leaf from another
+    /// group be replayed into this one.
+    #[error(
+        "UpdateOther proposal's new leaf's GenerationExtension is bound to \
+         a different group_id than the target group."
+    )]
+    UpdateOtherGenerationGroupIdMismatch,
 }
 
 /// External Commit validaton error
