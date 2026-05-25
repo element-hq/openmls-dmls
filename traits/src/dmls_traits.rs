@@ -1,5 +1,6 @@
 use std::ops::Deref;
 
+use serde::{Deserialize, Serialize};
 use tls_codec::{TlsDeserialize, TlsDeserializeBytes, TlsSerialize, TlsSize};
 
 use crate::{
@@ -21,6 +22,8 @@ use crate::{
     TlsDeserialize,
     TlsDeserializeBytes,
     TlsSerialize,
+    Serialize,
+    Deserialize,
 )]
 pub struct DmlsEpoch(pub Vec<u8>);
 
