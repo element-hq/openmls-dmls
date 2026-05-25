@@ -408,6 +408,19 @@ pub enum ProposalValidationError {
     /// Regular Commits may not contain ExternalInit proposals, but one was found
     #[error("Found ExternalInit proposal in regular commit")]
     ExternalInitProposalInRegularCommit,
+    /// DMLS UpdateOther proposal targets a leaf index that is blank or
+    /// outside the tree.
+    #[error("UpdateOther proposal targets a blank or out-of-range leaf.")]
+    UpdateOtherTargetNotPresent,
+    /// DMLS UpdateOther proposal carries a leaf whose signing identity does
+    /// not match the existing leaf at the target index. The proposal is
+    /// supposed to swap a peer's leaf for a *freshly-signed* leaf of the
+    /// *same owner*; a mismatch would be a leaf-hijack attempt.
+    #[error(
+        "UpdateOther proposal's new leaf has a different signing identity \
+         (signature key or credential) than the existing leaf at the target."
+    )]
+    UpdateOtherIdentityMismatch,
 }
 
 /// External Commit validaton error

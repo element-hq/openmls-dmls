@@ -152,6 +152,11 @@ impl PublicGroup {
                 // ValSem112
                 self.validate_update_proposals(&proposal_queue, *leaf_index)?;
 
+                // DMLS UpdateOther identity binding — see CRIT-1 in
+                // SECURITY_AUDIT.md and the docstring on
+                // `validate_update_other_proposals`.
+                self.validate_update_other_proposals(&proposal_queue)?;
+
                 self.validate_no_external_init_proposals(&proposal_queue)?;
             }
             Sender::External(_) => {

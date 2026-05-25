@@ -455,6 +455,63 @@ impl PublicGroup {
         Ok(())
     }
 
+    /// Validate DMLS UpdateOther proposals (port from openmls-uhoreg).
+    ///
+    /// UpdateOther replaces the leaf at `member` in place with a
+    /// freshly-signed [`LeafNode`] minted by the *same owner* as the
+    /// existing leaf. The protocol-level validity check that lives in
+    /// [`crate::messages::proposals_in::UpdateOtherProposalIn::validate`]
+    /// only proves the proposed leaf is self-signed under its own embedded
+    /// signature key — it cannot, by itself, prove the proposed leaf was
+    /// signed by the *same identity* as the leaf it replaces, because that
+    /// check needs access to the tree (which the per-proposal validator
+    /// doesn't have).
+    ///
+    /// Without this check, any group member can mint a fresh
+    /// [`crate::ciphersuite::signature::SignatureKeyPair`], sign a leaf
+    /// under it, and submit `UpdateOther { member: <victim's index>,
+    /// leaf_node: <attacker's freshly-signed leaf> }` — and the receiver's
+    /// `apply_proposals` would happily install the attacker's leaf into the
+    /// victim's slot. That is a leaf-hijack: subsequent commits "from the
+    /// victim's slot" would be signed by the attacker's key. See
+    /// `SECURITY_AUDIT.md` CRIT-1.
+    ///
+    /// This validator therefore requires, for each UpdateOther proposal:
+    ///
+    ///  1. the target leaf index identifies a leaf currently present in
+    ///     the tree (not blank, not out-of-range);
+    ///  2. the proposed leaf's `signature_key` byte-equals the existing
+    ///     leaf's `signature_key`;
+    ///  3. the proposed leaf's `credential` byte-equals the existing
+    ///     leaf's `credential`.
+    ///
+    /// The strictly-stronger DMLS freshness checks (Generation must
+    /// monotonically advance; the GenerationExtension's embedded `group_id`
+    /// must match the target group; the target must not equal the sender)
+    /// land in follow-up commits — see `SECURITY_AUDIT.md` CRIT-2 / HIGH-3.
+    pub(crate) fn validate_update_other_proposals(
+        &self,
+        proposal_queue: &ProposalQueue,
+    ) -> Result<(), ProposalValidationError> {
+        for queued in proposal_queue.update_other_proposals() {
+            let (member, new_leaf) = queued.update_other_proposal().updated();
+
+            let existing_leaf = self
+                .treesync()
+                .leaf(*member)
+                .ok_or(ProposalValidationError::UpdateOtherTargetNotPresent)?;
+
+            if existing_leaf.signature_key().as_slice() != new_leaf.signature_key().as_slice() {
+                return Err(ProposalValidationError::UpdateOtherIdentityMismatch);
+            }
+
+            if existing_leaf.credential() != new_leaf.credential() {
+                return Err(ProposalValidationError::UpdateOtherIdentityMismatch);
+            }
+        }
+        Ok(())
+    }
+
     /// Validate PreSharedKey proposals.
     ///
     /// This method implements the following checks:
