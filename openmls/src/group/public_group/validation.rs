@@ -221,6 +221,35 @@ impl PublicGroup {
 
         // Collect encryption keys from add proposals, update proposals, the
         // commit leaf node and path keys
+        //
+        // DMLS: UpdateOther proposals (CRIT-3 in SECURITY_AUDIT.md) rotate
+        // the target leaf's encryption_key, so they have to participate
+        // in the uniqueness check too — otherwise a peer could submit an
+        // UpdateOther whose new leaf reuses some other in-group member's
+        // current encryption_key and silently end up with two tree leaves
+        // sharing a key. The existing-leaf-being-replaced needs to be
+        // excluded from `encryption_key_set` so the swap doesn't trivially
+        // conflict with itself.
+        let update_other_targets: HashSet<LeafNodeIndex> = proposal_queue
+            .update_other_proposals()
+            .map(|p| p.update_other_proposal().member())
+            .collect();
+
+        // Re-initialize encryption_key_set excluding members being replaced
+        // in-place by UpdateOther. (Re-doing this carefully rather than
+        // mutating in place because the original initialization loop above
+        // already populated the set.)
+        for Member {
+            index,
+            encryption_key,
+            ..
+        } in self.treesync().full_leave_members()
+        {
+            if update_other_targets.contains(&index) {
+                encryption_key_set.remove(&encryption_key);
+            }
+        }
+
         let encryption_keys = proposal_queue
             .add_proposals()
             .map(|add_proposal| {
@@ -242,6 +271,19 @@ impl PublicGroup {
                     .as_slice()
                     .to_vec()
             }))
+            .chain(
+                proposal_queue
+                    .update_other_proposals()
+                    .map(|update_other_proposal| {
+                        update_other_proposal
+                            .update_other_proposal()
+                            .leaf_node()
+                            .encryption_key()
+                            .key()
+                            .as_slice()
+                            .to_vec()
+                    }),
+            )
             .chain(commit.and_then(|commit| {
                 commit
                     .path
@@ -513,6 +555,17 @@ impl PublicGroup {
             if existing_leaf.credential() != new_leaf.credential() {
                 return Err(ProposalValidationError::UpdateOtherIdentityMismatch);
             }
+
+            // DMLS: leaf-node extension whitelist + capabilities check —
+            // see SECURITY_AUDIT.md CRIT-3. Update and Add proposals get
+            // this for free via the existing validation pipeline; without
+            // it the UpdateOther path would silently accept leaves
+            // carrying leaf-illegal extensions (RatchetTree, ExternalPub,
+            // ExternalSenders, …) or insufficient capabilities.
+            //
+            // valn0601 (https://validation.openmls.tech/#valn0601):
+            // matches the Update arm at line 453 of this file.
+            self.validate_leaf_node(new_leaf)?;
 
             // DMLS freshness check — see SECURITY_AUDIT.md CRIT-2.
             //
