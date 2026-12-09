@@ -44,7 +44,7 @@ use crate::{
     },
     versions::ProtocolVersion,
 };
-use openmls_traits::{signatures::Signer, storage::StorageProvider as _, types::Ciphersuite};
+use openmls_traits::{signatures::Signer, types::Ciphersuite};
 
 // Private
 mod application;
@@ -425,7 +425,7 @@ impl MlsGroup {
         let public_group = PublicGroup::load(storage, group_id)?;
         let group_epoch_secrets = storage.group_epoch_secrets(group_id)?;
         let own_leaf_index = storage.own_leaf_index(group_id)?;
-        let message_secrets_store = storage.message_secrets(group_id)?;
+        let message_secrets_store = MessageSecretsStore::load(storage, group_id)?;
         let resumption_psk_store = storage.resumption_psk_store(group_id)?;
         let mls_group_config = storage.mls_group_join_config(group_id)?;
         let own_leaf_nodes = storage.own_leaf_nodes(group_id)?;
@@ -458,7 +458,7 @@ impl MlsGroup {
         PublicGroup::delete(storage, self.group_id())?;
         storage.delete_own_leaf_index(self.group_id())?;
         storage.delete_group_epoch_secrets(self.group_id())?;
-        storage.delete_message_secrets(self.group_id())?;
+        MessageSecretsStore::delete_from(storage, self.group_id())?;
         storage.delete_all_resumption_psk_secrets(self.group_id())?;
         storage.delete_group_config(self.group_id())?;
         storage.delete_own_leaf_nodes(self.group_id())?;
@@ -608,9 +608,11 @@ impl MlsGroup {
             padding_size,
         )?;
 
-        provider
-            .storage()
-            .write_message_secrets(self.group_id(), &self.message_secrets_store)
+        // Only the current epoch's ratchet advanced: this writes the head,
+        // not the past epochs' trees.
+        let group_id = self.group_id().clone();
+        self.message_secrets_store
+            .persist(provider.storage(), &group_id)
             .map_err(MessageEncryptionError::StorageError)?;
 
         Ok(msg)
@@ -750,7 +752,8 @@ impl MlsGroup {
         self.public_group.store(storage)?;
         storage.write_group_epoch_secrets(self.group_id(), &self.group_epoch_secrets)?;
         storage.write_own_leaf_index(self.group_id(), &self.own_leaf_index)?;
-        storage.write_message_secrets(self.group_id(), &self.message_secrets_store)?;
+        self.message_secrets_store
+            .persist_all_ref(storage, self.group_id())?;
         storage.write_resumption_psk_store(self.group_id(), &self.resumption_psk_store)?;
         storage.write_mls_join_config(self.group_id(), &self.mls_group_config)?;
         storage.write_group_state(self.group_id(), &self.group_state)?;
