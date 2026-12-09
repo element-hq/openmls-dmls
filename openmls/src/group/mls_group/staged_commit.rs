@@ -52,6 +52,13 @@ impl GroupEpochSecrets {
         let commit_secret = CommitSecret::new(provider.crypto(), ciphersuite, &base_commit_secret)
             .map_err(LibraryError::unexpected_crypto_error)?;
 
+        // An external commit takes its init secret from the KEM output, not
+        // from ours: under DMLS the epoch's own init secret (and its PPRF
+        // state) must come through untouched, since sibling commits on this
+        // epoch still derive from it.
+        let external = apply_proposals_values
+            .external_init_proposal_option
+            .is_some();
         let mut old_init_secret = if let Some(ref external_init_proposal) =
             apply_proposals_values.external_init_proposal_option
         {
@@ -110,6 +117,11 @@ impl GroupEpochSecrets {
         let epoch_secrets = key_schedule
             .epoch_secrets(provider.crypto(), ciphersuite)
             .map_err(|_| LibraryError::custom("Using the key schedule in the wrong state"))?;
+        let old_init_secret = if external {
+            self.init_secret().clone()
+        } else {
+            old_init_secret
+        };
         Ok((epoch_secrets, old_init_secret))
     }
 }
