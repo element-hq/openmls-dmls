@@ -104,8 +104,12 @@ impl DecryptedMessage {
             .message_secrets_and_leaves_mut(ciphertext.epoch())
             .map_err(MessageDecryptionError::SecretTreeError)?;
         let sender_data = ciphertext.sender_data(message_secrets, crypto, ciphersuite)?;
-        // Check if we are the sender
-        if sender_data.leaf_index == group.own_leaf_index() {
+        // Check if we are the sender: our leaf, and the slot we send from
+        // (a sibling device sharing the leaf sends from another).
+        if sender_data.leaf_index == group.own_leaf_index()
+            && crate::tree::secret_tree::slot_of(sender_data.generation)
+                == group.configuration().sibling_slot().unwrap_or(0)
+        {
             return Err(ValidationError::CannotDecryptOwnMessage);
         }
         let message_secrets = group

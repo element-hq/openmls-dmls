@@ -146,6 +146,7 @@ pub fn run_test_vector<Provider: openmls::storage::OpenMlsProvider>(
                         provider.crypto(),
                         LeafNodeIndex::new(leaf_index as u32),
                         SecretType::HandshakeSecret,
+                        0,
                     )
                     .unwrap();
                 let application = secret_tree
@@ -154,6 +155,7 @@ pub fn run_test_vector<Provider: openmls::storage::OpenMlsProvider>(
                         provider.crypto(),
                         LeafNodeIndex::new(leaf_index as u32),
                         SecretType::ApplicationSecret,
+                        0,
                     )
                     .unwrap();
                 if handshake.0 == generation {

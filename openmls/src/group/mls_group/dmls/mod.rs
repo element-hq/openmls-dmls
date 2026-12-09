@@ -4,3 +4,6 @@
 pub mod dmls_group;
 pub mod dmls_message;
 pub mod wrappers;
+
+/// How many devices can share a leaf, and the slot of one that only reads.
+pub use crate::tree::secret_tree::{LISTEN, SLOTS};

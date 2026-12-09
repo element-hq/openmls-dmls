@@ -56,9 +56,19 @@ pub struct MlsGroupJoinConfig {
     pub(crate) use_ratchet_tree_extension: bool,
     /// Sender ratchet configuration
     pub(crate) sender_ratchet_configuration: SenderRatchetConfiguration,
+    /// Set when several devices ("siblings") share this group's leaf: the
+    /// slot this device sends from, below [`SLOTS`](super::dmls::SLOTS) and
+    /// unique among them, or [`LISTEN`](super::dmls::LISTEN).
+    #[serde(default)]
+    pub(crate) sibling_slot: Option<u8>,
 }
 
 impl MlsGroupJoinConfig {
+    /// The slot this device sends from, if it shares its leaf with siblings.
+    pub fn sibling_slot(&self) -> Option<u8> {
+        self.sibling_slot
+    }
+
     /// Returns a builder for [`MlsGroupJoinConfig`].
     pub fn builder() -> MlsGroupJoinConfigBuilder {
         MlsGroupJoinConfigBuilder::new()
@@ -129,6 +139,18 @@ impl MlsGroupJoinConfigBuilder {
     /// Sets the `wire_format` property of the [`MlsGroupJoinConfig`].
     pub fn wire_format_policy(mut self, wire_format_policy: WireFormatPolicy) -> Self {
         self.join_config.wire_format_policy = wire_format_policy;
+        self
+    }
+
+    /// Sets the `sibling_slot` property of the [`MlsGroupJoinConfig`].
+    ///
+    /// # Panics
+    ///
+    /// If `slot` is neither below `SLOTS` nor `LISTEN`.
+    pub fn sibling_slot(mut self, slot: Option<u8>) -> Self {
+        use crate::tree::secret_tree::{LISTEN, SLOTS};
+        assert!(slot.is_none_or(|slot| slot < SLOTS || slot == LISTEN));
+        self.join_config.sibling_slot = slot;
         self
     }
 

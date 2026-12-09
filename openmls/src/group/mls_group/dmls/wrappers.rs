@@ -32,6 +32,11 @@ pub struct DmlsCommitMessageBundle {
     pub group_info: Option<GroupInfo>,
 }
 
+/// An operation for devices that share a leaf ("siblings") failed.
+#[derive(Debug, Error)]
+#[error("sibling device operation failed")]
+pub struct SiblingError;
+
 /// Error processing a DMLS message.
 #[derive(Debug, Error)]
 pub enum ProcessDmlsMessageError<StorageError> {
@@ -55,6 +60,31 @@ impl DmlsGroup {
     ) -> Result<openmls_traits::dmls_traits::DmlsEpoch, crate::group::MlsGroupStateError> {
         self.derive_epoch_id(crypto)
             .map_err(|_| crate::group::MlsGroupStateError::UseAfterEviction)
+    }
+
+    /// Declare that this device shares the group's leaf with sibling
+    /// devices, and the slot it sends from: below [`SLOTS`](super::SLOTS)
+    /// and unique among them, or [`LISTEN`](super::LISTEN) if it has none
+    /// yet. Stored in the group's configuration. A device that takes over a
+    /// copy of another's state must call this before anything else: two
+    /// devices sending from one slot would use the same keys and nonces.
+    pub fn set_sibling_slot<Provider: OpenDmlsProvider>(
+        &mut self,
+        provider: &Provider,
+        slot: u8,
+    ) -> Result<(), SiblingError> {
+        if slot >= crate::tree::secret_tree::SLOTS && slot != crate::tree::secret_tree::LISTEN {
+            return Err(SiblingError);
+        }
+        let epoch = self
+            .epoch_id_unless_evicted(provider.crypto())
+            .map_err(|_| SiblingError)?;
+        let provider = provider.provider_for_epoch(epoch);
+        let mut config = self.0.configuration().clone();
+        config.sibling_slot = Some(slot);
+        self.0
+            .set_configuration(provider.storage(), &config)
+            .map_err(|_| SiblingError)
     }
 
     /// Add members to the group.

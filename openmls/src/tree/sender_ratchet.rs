@@ -113,6 +113,21 @@ pub(crate) enum SenderRatchet {
 }
 
 impl SenderRatchet {
+    /// Turn a ratchet this state could send from into one to receive on,
+    /// from the generation it has reached: the state was copied from a
+    /// sibling device, which goes on sending from the ratchet.
+    pub(crate) fn receive(&mut self) {
+        if let SenderRatchet::EncryptionRatchet(ratchet) = self {
+            *self = SenderRatchet::DecryptionRatchet(DecryptionRatchet {
+                past_secrets: VecDeque::new(),
+                ratchet_head: RatchetSecret {
+                    secret: ratchet.secret.clone(),
+                    generation: ratchet.generation,
+                },
+            });
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn generation(&self) -> Generation {
         match self {
