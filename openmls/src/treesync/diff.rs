@@ -345,6 +345,35 @@ impl TreeSyncDiff<'_> {
         Ok((update_path_nodes, keypairs, commit_secret))
     }
 
+    /// Follow a commit made from our own leaf by a sibling device: derive
+    /// the path it made from the new leaf's private key, as it did, in
+    /// place of decrypting a path secret (the committer encrypts none to its
+    /// own leaf). Call after [`Self::apply_received_update_path`].
+    ///
+    /// Returns the path's key pairs and the commit secret, or an error if
+    /// the derived public keys are not the ones in the commit.
+    pub(crate) fn derive_sibling_path(
+        &self,
+        crypto: &impl OpenMlsCrypto,
+        ciphersuite: Ciphersuite,
+        leaf_index: LeafNodeIndex,
+        leaf_keypair: &EncryptionKeyPair,
+        update_path: &[super::treekem::UpdatePathNode],
+    ) -> Result<(Vec<EncryptionKeyPair>, BaseCommitSecret), ApplyUpdatePathError> {
+        let path_secret = leaf_keypair.sibling_path_secret(crypto, ciphersuite)?;
+        let (_, _, keypairs, commit_secret) =
+            self.derive_path(crypto, ciphersuite, leaf_index, path_secret)?;
+        let same = keypairs.len() == update_path.len()
+            && keypairs
+                .iter()
+                .zip(update_path)
+                .all(|(ours, theirs)| ours.public_key() == &theirs.public_key);
+        if !same {
+            return Err(ApplyUpdatePathError::PathMismatch);
+        }
+        Ok((keypairs, commit_secret))
+    }
+
     /// Set the given path as the direct path of the `sender_leaf_index` and
     /// replace the [`LeafNode`] in the corresponding leaf with the given one.
     ///

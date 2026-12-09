@@ -409,6 +409,34 @@ impl DmlsMemoryStorage {
         store
     }
 
+    /// The rows of one epoch's partition, from which another device that
+    /// shares our leaf can take the group up (see [`Self::import_epoch`]).
+    /// They hold the epoch's secrets: only ever transfer them encrypted.
+    pub fn export_epoch(&self, epoch: &DmlsEpoch) -> Vec<(Vec<u8>, Vec<u8>)> {
+        let Some(ms) = self.epochs.read().unwrap().get(epoch).cloned() else {
+            return Vec::new();
+        };
+        let rows = ms
+            .values()
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        rows
+    }
+
+    /// Take up an epoch from rows [`Self::export_epoch`] returned on another
+    /// device, replacing any held for it.
+    pub fn import_epoch(&self, epoch: &DmlsEpoch, rows: Vec<(Vec<u8>, Vec<u8>)>) {
+        let ms = self
+            .epochs
+            .write()
+            .unwrap()
+            .entry(epoch.clone())
+            .or_insert_with(|| Arc::new(MemoryStorage::default()))
+            .clone();
+        *ms.values_mut() = rows.into_iter().collect();
+    }
+
     /// Whether the store holds any signature key pair. The counterpart of
     /// `SqliteStorageProvider::has_any_signature_key_pair`, with which it
     /// shares a signature (it cannot fail here).
@@ -1271,6 +1299,22 @@ mod tests {
         let imported = DmlsMemoryStorage::import_bytes(&store.export_bytes().unwrap()).unwrap();
         assert!(imported.compute_dirty().rows.is_empty());
         assert_eq!(rows(&imported), rows(&store));
+    }
+
+    #[test]
+    fn import_epoch_replaces_that_epoch_only() {
+        let (store, e1, e2) = seeded();
+        let other = DmlsMemoryStorage::new();
+        let stale = other.storage_provider_for_epoch(e1.clone());
+        stale.part().values_mut().insert(b"old".to_vec(), vec![]);
+
+        other.import_epoch(&e1, store.export_epoch(&e1));
+        assert_eq!(
+            other.export_epoch(&e1),
+            vec![(b"a".to_vec(), b"a".to_vec())]
+        );
+        assert!(other.export_epoch(&e2).is_empty());
+        assert!(other.global.values().is_empty());
     }
 
     #[test]

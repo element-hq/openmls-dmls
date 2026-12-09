@@ -87,6 +87,41 @@ impl DmlsGroup {
             .map_err(|_| SiblingError)
     }
 
+    /// The serialised key pair of our leaf as of this epoch, for the
+    /// sibling devices that share the leaf: with it they can process the
+    /// commit that brought the leaf in (see [`Self::import_leaf_key`]). It
+    /// is a private key: only ever transfer it encrypted, and erase it
+    /// after use.
+    pub fn export_leaf_key<Provider: OpenDmlsProvider>(
+        &self,
+        provider: &Provider,
+    ) -> Result<Vec<u8>, SiblingError> {
+        let epoch = self
+            .epoch_id_unless_evicted(provider.crypto())
+            .map_err(|_| SiblingError)?;
+        let provider = provider.provider_for_epoch(epoch);
+        let leaf = self.0.own_leaf().ok_or(SiblingError)?;
+        self.0
+            .read_epoch_keypairs(provider.storage())
+            .map_err(|_| SiblingError)?
+            .into_iter()
+            .find(|pair| pair.public_key() == leaf.encryption_key())
+            .and_then(|pair| tls_codec::Serialize::tls_serialize_detached(&pair).ok())
+            .ok_or(SiblingError)
+    }
+
+    /// Store a leaf key pair a sibling exported with
+    /// [`Self::export_leaf_key`]. A commit from our own leaf that brings in
+    /// that key can then be processed like anyone else's.
+    pub fn import_leaf_key<Provider: OpenDmlsProvider>(
+        provider: &Provider,
+        key: &[u8],
+    ) -> Result<(), SiblingError> {
+        let pair = <crate::treesync::node::encryption_keys::EncryptionKeyPair as tls_codec::Deserialize>::tls_deserialize_exact(key)
+            .map_err(|_| SiblingError)?;
+        pair.write(provider.storage()).map_err(|_| SiblingError)
+    }
+
     /// Add members to the group.
     pub fn add_members<Provider: OpenDmlsProvider>(
         &mut self,
