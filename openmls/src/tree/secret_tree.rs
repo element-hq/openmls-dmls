@@ -294,6 +294,25 @@ impl SecretTree {
         self.set_node(index.into(), None)
     }
 
+    /// Prune every sender's cached decryption secrets by age; see
+    /// [`DecryptionRatchet::prune_past_secrets`].
+    pub(crate) fn prune_past_secrets(
+        &mut self,
+        configuration: &SenderRatchetConfiguration,
+        now_ms: u64,
+    ) {
+        for ratchet in self
+            .handshake_sender_ratchets
+            .iter_mut()
+            .chain(self.application_sender_ratchets.iter_mut())
+            .flatten()
+        {
+            if let SenderRatchet::DecryptionRatchet(ratchet) = ratchet {
+                ratchet.prune_past_secrets(configuration, now_ms);
+            }
+        }
+    }
+
     /// Return RatchetSecrets for a given index and generation. This should be
     /// called when decrypting an PrivateMessage received from another member.
     /// Returns an error if index or generation are out of bound.

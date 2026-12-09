@@ -292,4 +292,13 @@ impl DmlsGroup {
         let provider = storage.storage_provider_for_epoch(epoch);
         MlsGroup::load(&provider, group_id).unwrap().map(Self)
     }
+
+    /// See [`MlsGroup::prune_message_secrets`]. `provider` is the one for
+    /// this group's epoch.
+    pub fn prune_message_secrets<Provider: OpenMlsProvider>(
+        &mut self,
+        provider: &Provider,
+    ) -> Result<(), Provider::StorageError> {
+        self.0.prune_message_secrets(provider)
+    }
 }

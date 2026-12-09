@@ -127,6 +127,46 @@ fn test_forward_secrecy() {
     }
 }
 
+// With a TTL for past secrets (and a clock), a secret is kept when it is used
+// and deleted, used or not, once the TTL has passed.
+#[openmls_test::openmls_test]
+fn test_past_secret_ttl() {
+    let ttl_ms = 60_000;
+    let configuration = &SenderRatchetConfiguration::default().with_past_secret_ttl_ms(ttl_ms);
+    let secret = Secret::random(ciphersuite, provider.rand()).expect("Not enough randomness.");
+    let mut ratchet = DecryptionRatchet::new(secret);
+    let get = |ratchet: &mut DecryptionRatchet, generation| {
+        ratchet.secret_for_decryption(ciphersuite, provider.crypto(), generation, configuration)
+    };
+    let now_ms = provider.crypto().now_ms();
+
+    // Generation 1 is used, generation 0 is skipped.
+    let first = get(&mut ratchet, 1).expect("Expected decryption secret.");
+    if now_ms == 0 {
+        // A provider without a clock never keeps a used secret.
+        assert_eq!(
+            get(&mut ratchet, 1).expect_err("A used secret was kept without a clock."),
+            SecretTreeError::SecretReuseError
+        );
+        return;
+    }
+    let again = get(&mut ratchet, 1).expect("A used secret was not kept for its TTL.");
+    assert!(first == again);
+
+    // Within the TTL nothing is deleted.
+    ratchet.prune_past_secrets(configuration, now_ms + ttl_ms / 2);
+    get(&mut ratchet, 1).expect("A secret was deleted before its TTL.");
+
+    // After it, both the used and the skipped secret are.
+    ratchet.prune_past_secrets(configuration, now_ms + 2 * ttl_ms);
+    for generation in [0, 1] {
+        assert_eq!(
+            get(&mut ratchet, generation).expect_err("A secret outlived its TTL."),
+            SecretTreeError::SecretReuseError
+        );
+    }
+}
+
 // Test if a sender ratchet overflow is caught
 #[test]
 fn sender_ratchet_generation_overflow() {

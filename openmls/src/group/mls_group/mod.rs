@@ -507,6 +507,30 @@ impl MlsGroup {
         self.message_secrets_store.resize(max_past_epochs);
     }
 
+    /// Delete the current epoch's cached decryption secrets that are older
+    /// than the configured `past_secret_ttl_ms`, and persist. A ratchet
+    /// prunes itself only when its sender is next heard from, so an
+    /// application that sets a TTL should call this on a timer for every
+    /// epoch it holds: otherwise a quiet sender's last secrets live as long
+    /// as the epoch does. Past epochs' secrets (`max_past_epochs`) are not
+    /// covered.
+    pub fn prune_message_secrets<Provider: OpenMlsProvider>(
+        &mut self,
+        provider: &Provider,
+    ) -> Result<(), Provider::StorageError> {
+        let configuration = *self.configuration().sender_ratchet_configuration();
+        self.message_secrets_store
+            .message_secrets_mut()
+            .secret_tree_mut()
+            .prune_past_secrets(
+                &configuration,
+                openmls_traits::crypto::OpenMlsCrypto::now_ms(provider.crypto()),
+            );
+        let group_id = self.group_id().clone();
+        self.message_secrets_store
+            .persist(provider.storage(), &group_id)
+    }
+
     /// Get the message secrets. Either from the secrets store or from the group.
     pub(crate) fn message_secrets_mut(
         &mut self,
