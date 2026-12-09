@@ -70,6 +70,21 @@ impl MessageSecrets {
     pub(crate) fn secret_tree_mut(&mut self) -> &mut SecretTree {
         &mut self.secret_tree
     }
+
+    /// See [`crate::tree::secret_tree::SecretTree::is_compacted`].
+    #[cfg(any(feature = "test-utils", test))]
+    pub(crate) fn secret_tree_is_compacted(&self) -> bool {
+        self.secret_tree.is_compacted()
+    }
+
+    /// See [`crate::tree::secret_tree::SecretTree::compact_and_drop_root`].
+    pub(crate) fn compact_secret_tree(
+        &mut self,
+        ciphersuite: openmls_traits::types::Ciphersuite,
+        crypto: &impl openmls_traits::crypto::OpenMlsCrypto,
+    ) -> Result<(), crate::tree::secret_tree::SecretTreeError> {
+        self.secret_tree.compact_and_drop_root(ciphersuite, crypto)
+    }
 }
 
 // Test functions

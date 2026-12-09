@@ -22,9 +22,9 @@ use crate::{
     framing::{mls_auth_content::AuthenticatedContent, *},
     group::{
         CreateCommitError, CreateGroupContextExtProposalError, Extension, ExtensionType,
-        Extensions, ExternalPubExtension, GroupContext, GroupEpoch, GroupId, MlsGroupJoinConfig,
-        MlsGroupStateError, OutgoingWireFormatPolicy, ProposalQueueError, PublicGroup,
-        RatchetTreeExtension, RequiredCapabilitiesExtension, StagedCommit,
+        Extensions, ExternalPubExtension, GroupContext, GroupEpoch, GroupId, MergeCommitError,
+        MlsGroupJoinConfig, MlsGroupStateError, OutgoingWireFormatPolicy, ProposalQueueError,
+        PublicGroup, RatchetTreeExtension, RequiredCapabilitiesExtension, StagedCommit,
     },
     key_packages::KeyPackageBundle,
     messages::{
@@ -507,6 +507,31 @@ impl MlsGroup {
         self.message_secrets_store.resize(max_past_epochs);
     }
 
+    /// Initialise every member's sender ratchets for the current epoch,
+    /// delete what is left of the secret tree above them (the epoch's
+    /// `encryption_secret` included) and persist the result.
+    ///
+    /// The stored state then holds no secret from which a sender's ratchet
+    /// could be derived again from its first generation: only each ratchet
+    /// where it stands, and the past secrets it caches (see
+    /// [`SenderRatchetConfiguration`]). Sending and receiving are
+    /// unaffected. Costs two key derivations and two stored ratchets per
+    /// member. Idempotent.
+    pub fn compact_message_secrets<Provider: OpenMlsProvider>(
+        &mut self,
+        provider: &Provider,
+    ) -> Result<(), MergeCommitError<Provider::StorageError>> {
+        let ciphersuite = self.ciphersuite();
+        self.message_secrets_store
+            .message_secrets_mut()
+            .compact_secret_tree(ciphersuite, provider.crypto())
+            .map_err(|_| LibraryError::custom("secret tree compaction failed"))?;
+        let group_id = self.group_id().clone();
+        self.message_secrets_store
+            .persist(provider.storage(), &group_id)
+            .map_err(MergeCommitError::StorageError)
+    }
+
     /// Delete the current epoch's cached decryption secrets that are older
     /// than the configured `past_secret_ttl_ms`, and persist. A ratchet
     /// prunes itself only when its sender is next heard from, so an
@@ -529,6 +554,14 @@ impl MlsGroup {
         let group_id = self.group_id().clone();
         self.message_secrets_store
             .persist(provider.storage(), &group_id)
+    }
+
+    /// Whether the current epoch's secret tree is compacted.
+    #[cfg(any(feature = "test-utils", test))]
+    pub fn secret_tree_is_compacted(&self) -> bool {
+        self.message_secrets_store
+            .message_secrets()
+            .secret_tree_is_compacted()
     }
 
     /// Get the message secrets. Either from the secrets store or from the group.
