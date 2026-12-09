@@ -25,10 +25,15 @@ impl Codec for JsonCodec {
 struct Bytes(Vec<u8>);
 impl Key<1> for Bytes {}
 impl Entity<1> for Bytes {}
+impl traits::GroupId<1> for Bytes {}
+impl traits::EpochKey<1> for Bytes {}
 impl traits::EncryptionKey<1> for Bytes {}
 impl traits::HpkeKeyPair<1> for Bytes {}
 impl traits::SignaturePublicKey<1> for Bytes {}
 impl traits::SignatureKeyPair<1> for Bytes {}
+impl traits::MessageSecretsHead<1> for Bytes {}
+impl traits::MessageSecretsHeadRef<1> for Bytes {}
+impl traits::PastEpochTree<1> for Bytes {}
 
 type Storage = SqliteStorageProvider<JsonCodec, Connection>;
 
@@ -86,4 +91,48 @@ fn has_any_signature_key_pair() {
         .write_signature_key_pair(&bytes("public"), &bytes("pair"))
         .unwrap();
     assert!(storage.has_any_signature_key_pair().unwrap());
+}
+
+/// The message-secrets head and past epoch trees are read, cloned and
+/// deleted per DMLS epoch.
+#[test]
+fn message_secrets_are_partitioned_by_epoch() {
+    let root = storage();
+    let (one, two) = (DmlsEpoch(vec![1]), DmlsEpoch(vec![2]));
+    let first = root.storage_provider_for_epoch(one);
+    let second = root.storage_provider_for_epoch(two.clone());
+    let (group, past) = (bytes("group"), bytes("7"));
+    let head = |s: &Storage| s.message_secrets_head::<_, Bytes>(&group).unwrap();
+    let tree = |s: &Storage| s.past_epoch_tree::<_, _, Bytes>(&group, &past).unwrap();
+
+    first
+        .write_message_secrets_head(&group, &bytes("head"))
+        .unwrap();
+    first
+        .write_past_epoch_tree(&group, &past, &bytes("tree"))
+        .unwrap();
+    assert_eq!(head(&first), Some(bytes("head")));
+    assert_eq!(tree(&first), Some(bytes("tree")));
+    assert_eq!(head(&second), None);
+    assert_eq!(tree(&second), None);
+
+    first.clone_epoch_data(&two).unwrap();
+    assert_eq!(head(&second), Some(bytes("head")));
+    assert_eq!(tree(&second), Some(bytes("tree")));
+
+    // Overwriting and deleting in one epoch leaves the other alone.
+    second
+        .write_message_secrets_head(&group, &bytes("head 2"))
+        .unwrap();
+    second.delete_past_epoch_tree(&group, &past).unwrap();
+    assert_eq!(head(&second), Some(bytes("head 2")));
+    assert_eq!(tree(&second), None);
+    assert_eq!(head(&first), Some(bytes("head")));
+    assert_eq!(tree(&first), Some(bytes("tree")));
+
+    first.delete_message_secrets_head(&group).unwrap();
+    assert_eq!(head(&first), None);
+    second.delete_epoch_data().unwrap();
+    assert_eq!(head(&second), None);
+    assert_eq!(tree(&first), Some(bytes("tree")));
 }
