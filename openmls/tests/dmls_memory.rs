@@ -20,7 +20,8 @@ use openmls::{
     },
     prelude::{
         test_utils::new_credential, Ciphersuite, CredentialWithKey, GroupId, KeyPackage,
-        LeafNodeParameters, ProcessedMessageContent,
+        LeafNodeParameters, MlsMessageIn, MlsMessageOut, ProcessedMessage,
+        ProcessedMessageContent, SenderRatchetConfiguration,
     },
 };
 use openmls_basic_credential::SignatureKeyPair;
@@ -317,4 +318,148 @@ fn the_key_sweep_keeps_only_the_retained() {
     assert_eq!(storage.encryption_key_pair_count(), 1);
     storage.gc_encryption_keys_except(&[]).unwrap();
     assert_eq!(storage.encryption_key_pair_count(), 0);
+}
+
+/// Alice and Bob in a group of two.
+struct Pair {
+    alice_provider: MemProvider,
+    alice_group: DmlsGroup,
+    alice_signer: SignatureKeyPair,
+    bob_provider: MemProvider,
+    bob_group: DmlsGroup,
+    bob_signer: SignatureKeyPair,
+    /// The epoch both are in.
+    epoch: DmlsEpoch,
+}
+
+impl Pair {
+    /// Alice creates the group and adds Bob, who joins with `bob_config`.
+    fn new(bob_config: &MlsGroupJoinConfig) -> Self {
+        let ciphersuite = Ciphersuite::MLS_128_DHKEMX25519_CHACHA20POLY1305_SHA256_Ed25519;
+        let alice_provider = MemProvider::default();
+        let (mut alice_group, _, alice_signer) = create_alice_group(ciphersuite, &alice_provider);
+        let bob_provider = MemProvider::default();
+        let (bob_credential, bob_signer) =
+            new_credential(&bob_provider, b"Bob", ciphersuite.signature_algorithm());
+        let bob_kpb = KeyPackage::builder()
+            .build(ciphersuite, &bob_provider, &bob_signer, bob_credential)
+            .unwrap();
+        let (_, welcome, _) = alice_group
+            .add_members(
+                &alice_provider,
+                &alice_signer,
+                &[bob_kpb.key_package().clone()],
+            )
+            .unwrap();
+        alice_group.merge_pending_commit(&alice_provider).unwrap();
+        let epoch = alice_group
+            .derive_epoch_id(alice_provider.crypto())
+            .unwrap();
+        let staged = StagedWelcome::new_from_welcome(
+            &bob_provider,
+            bob_config,
+            welcome.into_welcome().unwrap(),
+            None,
+        )
+        .unwrap();
+        let bob_group = DmlsGroup::from_staged_welcome(&bob_provider, staged).unwrap();
+        Self {
+            alice_provider,
+            alice_group,
+            alice_signer,
+            bob_provider,
+            bob_group,
+            bob_signer,
+            epoch,
+        }
+    }
+
+    /// An application message of this epoch, as it arrives.
+    fn framed(&self, message: MlsMessageOut) -> DmlsMessageIn {
+        let bytes = message.tls_serialize_detached().unwrap();
+        DmlsMessageIn {
+            epoch: self.epoch.clone(),
+            message: MlsMessageIn::tls_deserialize_exact(&bytes).unwrap(),
+        }
+    }
+}
+
+/// The plaintext of an application message, or the error processing it.
+fn read<E: std::fmt::Debug>(
+    processed: Result<ProcessedMessage, ProcessDmlsMessageError<E>>,
+) -> Result<Vec<u8>, ProcessDmlsMessageError<E>> {
+    match processed?.into_content() {
+        ProcessedMessageContent::ApplicationMessage(message) => Ok(message.into_bytes()),
+        _ => panic!("not an application message"),
+    }
+}
+
+/// Compaction persists: a group reloaded from its partition after
+/// `compact_message_secrets` has no secret tree node left to derive from,
+/// and still decrypts a message sent on the epoch.
+#[test]
+fn compaction_persists() {
+    let mut pair = Pair::new(&MlsGroupJoinConfig::default());
+    let alice_at_epoch = pair.alice_provider.provider_for_epoch(pair.epoch.clone());
+    assert!(!pair.alice_group.secret_tree_is_compacted());
+    pair.alice_group
+        .compact_message_secrets(&alice_at_epoch)
+        .unwrap();
+
+    let mut reloaded = DmlsGroup::load_for_epoch(
+        pair.alice_provider.storage(),
+        pair.epoch.clone(),
+        pair.alice_group.group_id(),
+    )
+    .unwrap();
+    assert!(reloaded.secret_tree_is_compacted());
+    let message = pair
+        .bob_group
+        .create_message(&pair.bob_provider, &pair.bob_signer, b"hi")
+        .unwrap();
+    let message = pair.framed(message);
+    assert_eq!(
+        read(reloaded.process_message(&alice_at_epoch, message)).unwrap(),
+        b"hi"
+    );
+}
+
+/// A used decryption secret is deleted by default, and kept to be used again
+/// if the sender ratchet configuration has a TTL for past secrets.
+#[test]
+fn a_used_secret_is_kept_only_with_a_ttl() {
+    let hour = 60 * 60 * 1000;
+    let with_ttl = MlsGroupJoinConfig::builder()
+        .sender_ratchet_configuration(
+            SenderRatchetConfiguration::default().with_past_secret_ttl_ms(hour),
+        )
+        .build();
+    for (bob_config, kept) in [(MlsGroupJoinConfig::default(), false), (with_ttl, true)] {
+        let mut pair = Pair::new(&bob_config);
+        let message = pair
+            .alice_group
+            .create_message(&pair.alice_provider, &pair.alice_signer, b"hi")
+            .unwrap();
+        let message = pair.framed(message);
+        let mut bob_reads = || {
+            read(
+                pair.bob_group
+                    .process_message(&pair.bob_provider, message.clone()),
+            )
+        };
+        assert_eq!(bob_reads().unwrap(), b"hi");
+        assert_eq!(bob_reads().is_ok(), kept);
+
+        // A sweep within the TTL deletes nothing, and persists.
+        let bob_at_epoch = pair.bob_provider.provider_for_epoch(pair.epoch.clone());
+        pair.bob_group.prune_message_secrets(&bob_at_epoch).unwrap();
+        let mut reloaded = DmlsGroup::load_for_epoch(
+            pair.bob_provider.storage(),
+            pair.epoch.clone(),
+            pair.bob_group.group_id(),
+        )
+        .unwrap();
+        let again = read(reloaded.process_message(&pair.bob_provider, message.clone()));
+        assert_eq!(again.is_ok(), kept);
+    }
 }
