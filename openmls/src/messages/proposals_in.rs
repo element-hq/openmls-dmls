@@ -308,10 +308,18 @@ impl UpdateOtherProposalIn {
         ciphersuite: Ciphersuite,
         sender_context: SenderContext,
     ) -> Result<UpdateOtherProposal, ValidationError> {
-        let group_id = match &sender_context {
-            SenderContext::Member((gid, _)) => gid.clone(),
-            SenderContext::ExternalCommit((gid, _)) => gid.clone(),
+        let (group_id, sender_leaf_index) = match &sender_context {
+            SenderContext::Member((gid, idx)) => (gid.clone(), *idx),
+            SenderContext::ExternalCommit((gid, idx)) => (gid.clone(), *idx),
         };
+
+        // UpdateOther updates another member's leaf. Aimed at the sender's
+        // own it would be an Update that escapes the rule that a committer
+        // must not include one of its own (ValSem110/111), which is
+        // enforced for `ProposalIn::Update` only.
+        if self.member == sender_leaf_index {
+            return Err(ValidationError::UpdateOtherTargetsSender);
+        }
 
         let leaf_node = match self.leaf_node.into_verifiable_leaf_node() {
             VerifiableLeafNode::Update(mut leaf_node) => {

@@ -145,17 +145,17 @@ impl PublicGroup {
         // ValSem403
         self.validate_pre_shared_key_proposals(&proposal_queue)?;
 
+        // DMLS UpdateOther identity binding, whoever the committer is (an
+        // external commit can cover one by reference): see the docstring
+        // on `validate_update_other_proposals`.
+        self.validate_update_other_proposals(&proposal_queue)?;
+
         match sender {
             Sender::Member(leaf_index) => {
                 // ValSem110
                 // ValSem111
                 // ValSem112
                 self.validate_update_proposals(&proposal_queue, *leaf_index)?;
-
-                // DMLS UpdateOther identity binding — see CRIT-1 in
-                // SECURITY_AUDIT.md and the docstring on
-                // `validate_update_other_proposals`.
-                self.validate_update_other_proposals(&proposal_queue)?;
 
                 self.validate_no_external_init_proposals(&proposal_queue)?;
             }

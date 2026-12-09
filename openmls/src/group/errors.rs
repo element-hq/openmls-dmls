@@ -342,6 +342,12 @@ pub enum ValidationError {
     /// The Commit includes update proposals from the committer.
     #[error("The Commit includes update proposals from the committer.")]
     CommitterIncludedOwnUpdate,
+    /// A DMLS UpdateOther proposal targets the sender's own leaf. It is for
+    /// updating another member's leaf: aimed at the sender's own, it would
+    /// be an Update that escapes the rule that a committer must not include
+    /// one of its own (ValSem110/111).
+    #[error("DMLS UpdateOther proposal targets the sender's own leaf.")]
+    UpdateOtherTargetsSender,
     /// The ciphersuite in the KeyPackage of the Add proposal does not match the group context.
     #[error(
         "The ciphersuite in the KeyPackage of the Add proposal does not match the group context."

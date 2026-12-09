@@ -532,9 +532,9 @@ impl ProposalQueue {
                 }
                 Proposal::UpdateOther(ref update_other) => {
                     // DMLS: register UpdateOther against the *target* leaf, not
-                    // the sender. It cannot target the sender's own leaf — that
-                    // is a malformed commit and is rejected by application-layer
-                    // validation. We treat it as member-specific so it competes
+                    // the sender. A received one never targets its sender's
+                    // own leaf (`UpdateOtherProposalIn::validate` rejects
+                    // that). We treat it as member-specific so it competes
                     // with any Update/Remove proposals on the same leaf via the
                     // `has_lower_priority_than` resolution logic.
                     let target = update_other.member();
@@ -674,9 +674,9 @@ impl ProposalQueue {
                 }
                 Proposal::UpdateOther(ref update_other) => {
                     // DMLS: register UpdateOther against the *target* leaf, not
-                    // the sender. It cannot target the sender's own leaf — that
-                    // is a malformed commit and is rejected by application-layer
-                    // validation. We treat it as member-specific so it competes
+                    // the sender. A received one never targets its sender's
+                    // own leaf (`UpdateOtherProposalIn::validate` rejects
+                    // that). We treat it as member-specific so it competes
                     // with any Update/Remove proposals on the same leaf via the
                     // `has_lower_priority_than` resolution logic.
                     let target = update_other.member();

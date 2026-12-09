@@ -41,3 +41,40 @@ fn proposals_codec() {
 
     assert_eq!(proposal_or_ref, decoded.into());
 }
+
+/// An UpdateOther proposal that targets its sender's own leaf is rejected.
+#[openmls_test::openmls_test]
+fn update_other_must_not_target_its_sender() {
+    use crate::{
+        credentials::test_utils::new_credential,
+        framing::validation::SenderContext,
+        group::{errors::ValidationError, GroupId},
+        key_packages::KeyPackage,
+        messages::{proposals::UpdateOtherProposal, proposals_in::UpdateOtherProposalIn},
+    };
+
+    let (credential, signer) =
+        new_credential(provider, b"Alice", ciphersuite.signature_algorithm());
+    let leaf_node = KeyPackage::builder()
+        .build(ciphersuite, provider, &signer, credential)
+        .expect("An unexpected error occurred.")
+        .key_package()
+        .leaf_node()
+        .clone();
+    let sender = LeafNodeIndex::new(1);
+    let group_id = GroupId::from_slice(b"group");
+
+    for sender_context in [
+        SenderContext::Member((group_id.clone(), sender)),
+        SenderContext::ExternalCommit((group_id.clone(), sender)),
+    ] {
+        let proposal: UpdateOtherProposalIn =
+            UpdateOtherProposal::new(sender, leaf_node.clone()).into();
+        assert_eq!(
+            proposal
+                .validate(provider.crypto(), ciphersuite, sender_context)
+                .expect_err("An UpdateOther for the sender's own leaf was accepted."),
+            ValidationError::UpdateOtherTargetsSender
+        );
+    }
+}

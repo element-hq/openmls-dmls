@@ -525,16 +525,15 @@ impl PublicGroup {
     ///     leaf's `signature_key`;
     ///  3. the proposed leaf's `credential` byte-equals the existing
     ///     leaf's `credential`;
-    ///  4. if the proposed leaf carries a
-    ///     [`crate::extensions::GenerationExtension`], its `generation`
-    ///     value is strictly greater than the existing leaf's generation
-    ///     (an absent extension is treated as generation 0); and
+    ///  4. the proposed leaf's generation (that of its
+    ///     [`crate::extensions::GenerationExtension`], 0 without one) is
+    ///     strictly greater than the existing leaf's, which a leaf without
+    ///     the extension therefore never is; and
     ///  5. if the proposed leaf carries a `GenerationExtension`, its
     ///     embedded `group_id` matches this group's `group_id`.
     ///
-    /// The remaining DMLS-freshness check (the target must not equal the
-    /// sender) lands in a follow-up commit — see `SECURITY_AUDIT.md`
-    /// HIGH-3.
+    /// That the target is not the sender's own leaf is checked before, in
+    /// [`crate::messages::proposals_in::UpdateOtherProposalIn::validate`].
     pub(crate) fn validate_update_other_proposals(
         &self,
         proposal_queue: &ProposalQueue,
@@ -578,31 +577,25 @@ impl PublicGroup {
             // DMLS-layer wrapper does) so the bound is a protocol
             // invariant, not a policy-layer recommendation.
             //
-            // Absent GenerationExtension on either side is treated as
-            // generation 0, matching `leaf_generation` in
-            // matrix-sdk-mls/src/group.rs. The comparison is therefore
-            // "new strictly greater than existing" regardless of presence.
+            // An absent GenerationExtension is generation 0 on either
+            // side, so a new leaf without one never passes: it could be
+            // any leaf its owner ever signed.
             let existing_gen = existing_leaf
                 .extensions()
                 .generation()
                 .map(|g| g.generation())
                 .unwrap_or(0);
-            if let Some(new_gen_ext) = new_leaf.extensions().generation() {
-                if new_gen_ext.generation() <= existing_gen {
-                    return Err(ProposalValidationError::UpdateOtherGenerationNotMonotonic);
-                }
-                // The extension's embedded group_id must match the current
-                // group. Otherwise an attacker could lift a fresh leaf
-                // from a peer's *other* group and re-stamp it here,
-                // breaking the cross-fork freshness contract that the
-                // extension is supposed to provide.
-                if new_gen_ext.group_id() != self.group_id() {
-                    return Err(ProposalValidationError::UpdateOtherGenerationGroupIdMismatch);
-                }
-            } else if existing_gen > 0 {
-                // Existing leaf had a Generation; new leaf doesn't =>
-                // implicit downgrade to gen 0. Reject.
+            let new_gen_ext = new_leaf.extensions().generation();
+            if new_gen_ext.map(|g| g.generation()).unwrap_or(0) <= existing_gen {
                 return Err(ProposalValidationError::UpdateOtherGenerationNotMonotonic);
+            }
+            // The extension's embedded group_id must match the current
+            // group. Otherwise an attacker could lift a fresh leaf
+            // from a peer's *other* group and re-stamp it here,
+            // breaking the cross-fork freshness contract that the
+            // extension is supposed to provide.
+            if new_gen_ext.is_some_and(|g| g.group_id() != self.group_id()) {
+                return Err(ProposalValidationError::UpdateOtherGenerationGroupIdMismatch);
             }
         }
         Ok(())
