@@ -12,6 +12,11 @@ mod test_store;
 #[cfg(feature = "persistence")]
 pub mod persistence;
 
+/// In-memory, epoch-partitioned DMLS storage backend (wasm-friendly
+/// alternative to `openmls_sqlite_storage`).
+pub mod dmls;
+pub use dmls::DmlsMemoryStorage;
+
 #[derive(Debug, Default)]
 pub struct MemoryStorage {
     values: RwLock<HashMap<Vec<u8>, Vec<u8>>>,
