@@ -98,6 +98,42 @@ impl MlsGroup {
         credential_with_key: CredentialWithKey,
     ) -> Result<(Self, MlsMessageOut, Option<GroupInfo>), ExternalCommitError<Provider::StorageError>>
     {
+        Self::join_by_external_commit_replacing(
+            provider,
+            signer,
+            ratchet_tree,
+            verifiable_group_info,
+            mls_group_config,
+            capabilities,
+            extensions,
+            aad,
+            credential_with_key,
+            &|_| false,
+        )
+    }
+
+    /// [`Self::join_by_external_commit`], with a commit that also removes
+    /// every member `replaces` returns `true` for, besides any with the
+    /// joiner's own signature key. For a client that takes over a leaf it
+    /// shares with others without holding that leaf's signature key.
+    ///
+    /// Nothing in the commit shows that the removed leaves were the
+    /// joiner's to remove: whether to accept it is for the receiving
+    /// application to decide.
+    #[allow(clippy::too_many_arguments)]
+    pub fn join_by_external_commit_replacing<Provider: OpenMlsProvider>(
+        provider: &Provider,
+        signer: &impl Signer,
+        ratchet_tree: Option<RatchetTreeIn>,
+        verifiable_group_info: VerifiableGroupInfo,
+        mls_group_config: &MlsGroupJoinConfig,
+        capabilities: Option<Capabilities>,
+        extensions: Option<Extensions>,
+        aad: &[u8],
+        credential_with_key: CredentialWithKey,
+        replaces: &dyn Fn(&Member) -> bool,
+    ) -> Result<(Self, MlsMessageOut, Option<GroupInfo>), ExternalCommitError<Provider::StorageError>>
+    {
         // Prepare the commit parameters
         let framing_parameters = FramingParameters::new(aad, WireFormat::PublicMessage);
 
@@ -175,13 +211,13 @@ impl MlsGroup {
         // If there is a group member in the group with the same identity as us,
         // commit a remove proposal.
         let signature_key = params.credential_with_key().signature_key.as_slice();
-        if let Some(us) = public_group
+        for us in public_group
             .members()
-            .find(|member| member.signature_key == signature_key)
+            .filter(|member| member.signature_key == signature_key || replaces(member))
         {
             let remove_proposal = Proposal::Remove(RemoveProposal { removed: us.index });
             inline_proposals.push(remove_proposal);
-        };
+        }
 
         let own_leaf_index = public_group.leftmost_free_index(inline_proposals.iter().map(Some))?;
         params.set_inline_proposals(inline_proposals);
