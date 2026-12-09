@@ -19,7 +19,7 @@ use openmls::{
         MlsGroupCreateConfig, MlsGroupJoinConfig, ProcessMessageError, StagedWelcome,
     },
     prelude::{
-        test_utils::new_credential, Ciphersuite, CredentialWithKey, KeyPackage,
+        test_utils::new_credential, Ciphersuite, CredentialWithKey, GroupId, KeyPackage,
         LeafNodeParameters, ProcessedMessageContent,
     },
 };
@@ -197,6 +197,26 @@ fn memory_backed_dmls_commit_roundtrip() {
     alice_old_group
         .merge_staged_commit(&alice_provider, *staged_commit)
         .unwrap();
+}
+
+#[test]
+fn a_group_is_created_with_the_group_id_given() {
+    let ciphersuite = Ciphersuite::MLS_128_DHKEMX25519_CHACHA20POLY1305_SHA256_Ed25519;
+    let provider = MemProvider::default();
+    let (credential, signer) =
+        new_credential(&provider, b"Alice", ciphersuite.signature_algorithm());
+    let config = MlsGroupCreateConfig::builder()
+        .ciphersuite(ciphersuite)
+        .build();
+    let group_id = GroupId::from_slice(b"chosen by the application");
+    let group =
+        DmlsGroup::new_with_group_id(&provider, &signer, &config, credential, group_id.clone())
+            .unwrap();
+    assert_eq!(group.group_id(), &group_id);
+
+    // It is stored under the epoch it is in, like any other.
+    let epoch = group.derive_epoch_id(provider.crypto()).unwrap();
+    assert!(DmlsGroup::load_for_epoch(provider.storage(), epoch, &group_id).is_some());
 }
 
 /// The HPKE key sweep keeps the keys it is told to and deletes the rest.

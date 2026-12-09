@@ -58,12 +58,48 @@ pub enum DmlsMergeError<StorageError> {
 }
 
 impl DmlsGroup {
-    /// Creates a new [`DmlsGroup`] instance.
+    /// Creates a new [`DmlsGroup`] with a random [`GroupId`].
     pub fn new<Provider: OpenDmlsProvider>(
         provider: &Provider,
         signer: &impl Signer,
         mls_group_create_config: &MlsGroupCreateConfig,
         credential_with_key: CredentialWithKey,
+    ) -> Result<Self, NewGroupError<<Provider as OpenMlsProvider>::StorageError>> {
+        Self::new_inner(
+            provider,
+            signer,
+            mls_group_create_config,
+            credential_with_key,
+            None,
+        )
+    }
+
+    /// Creates a new [`DmlsGroup`] with the given [`GroupId`]. For an
+    /// application that derives the group id from an identifier of its own
+    /// (a chat room's, say), so that whoever joins from a Welcome can check
+    /// that the group is the one the invitation claims it is.
+    pub fn new_with_group_id<Provider: OpenDmlsProvider>(
+        provider: &Provider,
+        signer: &impl Signer,
+        mls_group_create_config: &MlsGroupCreateConfig,
+        credential_with_key: CredentialWithKey,
+        group_id: GroupId,
+    ) -> Result<Self, NewGroupError<<Provider as OpenMlsProvider>::StorageError>> {
+        Self::new_inner(
+            provider,
+            signer,
+            mls_group_create_config,
+            credential_with_key,
+            Some(group_id),
+        )
+    }
+
+    fn new_inner<Provider: OpenDmlsProvider>(
+        provider: &Provider,
+        signer: &impl Signer,
+        mls_group_create_config: &MlsGroupCreateConfig,
+        credential_with_key: CredentialWithKey,
+        group_id: Option<GroupId>,
     ) -> Result<Self, NewGroupError<<Provider as OpenMlsProvider>::StorageError>> {
         let ciphersuite = mls_group_create_config.ciphersuite();
         let rand_temp_epoch = provider
@@ -72,7 +108,11 @@ impl DmlsGroup {
             .unwrap();
         let temp_epoch = DmlsEpoch(rand_temp_epoch);
         let temp_epoch_provider = provider.provider_for_epoch(temp_epoch.clone());
-        let group = MlsGroupBuilder::new().build_internal(
+        let mut builder = MlsGroupBuilder::new();
+        if let Some(gid) = group_id {
+            builder = builder.with_group_id(gid);
+        }
+        let group = builder.build_internal(
             &temp_epoch_provider,
             signer,
             credential_with_key,
