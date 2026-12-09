@@ -1,5 +1,5 @@
 //! This module contains the [`DmlsGroup`] struct, which is a wrapper around
-//! [`MlsGroup`] that provides DMLs-specific functionality.
+//! [`MlsGroup`] that provides DMLS-specific functionality.
 use std::{mem, ops::Deref};
 
 use openmls_traits::{
@@ -24,7 +24,7 @@ use crate::{
 };
 
 /// The [`DmlsGroup`] struct is a wrapper around [`MlsGroup`] that provides
-/// DMLs-specific functionality.
+/// DMLS-specific functionality.
 pub struct DmlsGroup(pub(super) MlsGroup);
 
 impl Deref for DmlsGroup {

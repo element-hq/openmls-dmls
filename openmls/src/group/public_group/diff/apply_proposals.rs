@@ -104,7 +104,7 @@ impl PublicGroupDiff<'_> {
         // GenerationExtension must be strictly higher than the leaf it
         // replaces; the embedded group_id must match the target group) are
         // enforced upstream of this point — `UpdateOtherProposalIn::validate`
-        // checks the LeafNode signature; the matrix-sdk-mls DmlsGroup wrapper
+        // checks the LeafNode signature; the DMLS policy layer
         // checks Generation / group_id before queueing the proposal.
         for queued_proposal in proposal_queue.filtered_by_type(ProposalType::UpdateOther) {
             if let Proposal::UpdateOther(update_other_proposal) = queued_proposal.proposal() {

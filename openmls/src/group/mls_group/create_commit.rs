@@ -154,7 +154,7 @@ impl MlsGroup {
                 .validate_update_proposals(&proposal_queue, *sender_index)?;
         }
 
-        // DMLS UpdateOther identity binding — see SECURITY_AUDIT.md CRIT-1.
+        // DMLS UpdateOther identity binding (see `validate_update_other_proposals`).
         // Applied to outgoing commits too as defense in depth: a buggy
         // DMLS-layer that tried to mint a leaf-hijacking UpdateOther
         // proposal must be caught here, before the commit ships.

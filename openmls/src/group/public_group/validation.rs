@@ -222,7 +222,7 @@ impl PublicGroup {
         // Collect encryption keys from add proposals, update proposals, the
         // commit leaf node and path keys
         //
-        // DMLS: UpdateOther proposals (CRIT-3 in SECURITY_AUDIT.md) rotate
+        // DMLS: UpdateOther proposals rotate
         // the target leaf's encryption_key, so they have to participate
         // in the uniqueness check too — otherwise a peer could submit an
         // UpdateOther whose new leaf reuses some other in-group member's
@@ -515,8 +515,7 @@ impl PublicGroup {
     /// leaf_node: <attacker's freshly-signed leaf> }` — and the receiver's
     /// `apply_proposals` would happily install the attacker's leaf into the
     /// victim's slot. That is a leaf-hijack: subsequent commits "from the
-    /// victim's slot" would be signed by the attacker's key. See
-    /// `SECURITY_AUDIT.md` CRIT-1.
+    /// victim's slot" would be signed by the attacker's key.
     ///
     /// This validator therefore requires, for each UpdateOther proposal:
     ///
@@ -556,8 +555,8 @@ impl PublicGroup {
                 return Err(ProposalValidationError::UpdateOtherIdentityMismatch);
             }
 
-            // DMLS: leaf-node extension whitelist + capabilities check —
-            // see SECURITY_AUDIT.md CRIT-3. Update and Add proposals get
+            // DMLS: leaf-node extension whitelist + capabilities check.
+            // Update and Add proposals get
             // this for free via the existing validation pipeline; without
             // it the UpdateOther path would silently accept leaves
             // carrying leaf-illegal extensions (RatchetTree, ExternalPub,
@@ -567,7 +566,7 @@ impl PublicGroup {
             // matches the Update arm at line 453 of this file.
             self.validate_leaf_node(new_leaf)?;
 
-            // DMLS freshness check — see SECURITY_AUDIT.md CRIT-2.
+            // DMLS freshness check.
             //
             // The GenerationExtension is what makes fork-merge sound: it
             // gives the resolver a strict ordering to decide which of the

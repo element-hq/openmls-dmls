@@ -675,7 +675,7 @@ impl MlsGroup {
     /// In addition to the per-(group, epoch, leaf) write to
     /// `openmls_epoch_keys_pairs`, each keypair is also indexed globally by
     /// its public key in `openmls_encryption_keys`. This is a DMLS-port
-    /// addition: phnx-dmls-port's slice-agnostic
+    /// addition: this fork's slice-agnostic
     /// `encryption_key_pair` lookup needs the keypair to be in that table for
     /// the fork-merge case where a receiver is the target of an
     /// `UpdateOtherProposal` for a leaf whose private key lives in a

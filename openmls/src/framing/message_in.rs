@@ -147,10 +147,9 @@ impl MlsMessageIn {
     ///
     /// Returns `None` if this message is not a welcome message.
     ///
-    /// Ungated by the phnx-dmls-port patch series: callers running on an
-    /// MLS framing-aware wire (e.g. a DMLS application transporting Welcome
-    /// to-device events over Matrix) need to extract the inner [`Welcome`]
-    /// at runtime without depending on `test-utils`.
+    /// Not gated on `test-utils`: an application that transports Welcome
+    /// messages itself (as a DMLS application does) needs to extract the
+    /// inner [`Welcome`].
     pub fn into_welcome(self) -> Option<Welcome> {
         match self.body {
             MlsMessageBodyIn::Welcome(w) => Some(w),

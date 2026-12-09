@@ -24,7 +24,7 @@ use super::dmls_group::DmlsGroup;
 /// Contains the messages that are produced by committing.
 #[derive(Debug, Clone)]
 pub struct DmlsCommitMessageBundle {
-    /// The DMLs message that contains the epoch and the MLS message.
+    /// The DMLS message that contains the epoch and the MLS message.
     pub dmls_message: DmlsMessageOut,
     /// The welcome message that is produced by the commit.
     pub welcome: Option<Welcome>,
@@ -32,7 +32,7 @@ pub struct DmlsCommitMessageBundle {
     pub group_info: Option<GroupInfo>,
 }
 
-/// Error processing a DMLs message.
+/// Error processing a DMLS message.
 #[derive(Debug, Error)]
 pub enum ProcessDmlsMessageError<StorageError> {
     /// DMLS message does not contain Public or Private MLS message.
@@ -157,7 +157,7 @@ impl DmlsGroup {
     ///
     /// The committer's own leaf is rotated in the same commit (a self-update)
     /// to add fresh entropy and to give a valid `UpdatePath` for the resulting
-    /// tree; this matches matrix-dmls's "resolve always self-updates" pattern.
+    /// tree; this matches the DMLS "resolve always self-updates" pattern.
     pub fn commit_with_update_others<Provider: OpenDmlsProvider>(
         &mut self,
         provider: &Provider,
@@ -205,7 +205,7 @@ impl DmlsGroup {
     /// where that takes only UpdateOther proposals, this also accepts
     /// `key_packages_to_add` (one new member per element) and
     /// `leaf_indices_to_remove` (one member removed per element). Used by
-    /// the matrix-sdk-mls policy layer's `resolve()` to atomically apply
+    /// the DMLS policy layer's `resolve()` to atomically apply
     /// any queued add_member / remove_member calls plus any fork-merge
     /// UpdateOther proposals — all in one commit, one new MLS epoch.
     ///
@@ -231,7 +231,7 @@ impl DmlsGroup {
         // always rotate the committer's leaf alongside membership changes
         // (gives the resulting tree a valid UpdatePath even for add-only
         // commits and supplies fresh entropy on every commit, matching the
-        // matrix-dmls "every resolve self-updates" pattern).
+        // DMLS "every resolve self-updates" pattern).
         let bundle = self
             .0
             .commit_builder()
