@@ -116,7 +116,7 @@ impl Pprf {
         ciphersuite: Ciphersuite,
         input: &[u8],
     ) -> Result<Secret, PprfError> {
-        if input.len() > self.width {
+        if input.len() != self.width {
             return Err(PprfError::IndexOutOfBounds);
         }
 
@@ -152,7 +152,7 @@ impl Pprf {
 
         // Step 2: Derive and walk the rest of the path
         for d in depth..self.max_depth() {
-            let (left, right) = current_node.derive_children(crypto, ciphersuite).unwrap();
+            let (left, right) = current_node.derive_children(crypto, ciphersuite)?;
             let bit = get_bit(leaf_index, d);
 
             let (next_node, copath_node) = if bit { (right, left) } else { (left, right) };

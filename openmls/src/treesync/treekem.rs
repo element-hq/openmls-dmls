@@ -120,10 +120,7 @@ impl TreeSyncDiff<'_> {
                 own_leaf_index,
             )
             // TODO #804
-            .map_err(|e| {
-                println!("Error: {:?}", e);
-                LibraryError::custom("Expected sender to be in the tree")
-            })?;
+            .map_err(|_| LibraryError::custom("Expected sender to be in the tree"))?;
 
         let ciphertext = update_path_node
             .encrypted_path_secrets(resolution_position)

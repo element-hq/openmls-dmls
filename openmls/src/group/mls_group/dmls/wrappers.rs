@@ -47,6 +47,16 @@ pub enum ProcessDmlsMessageError<StorageError> {
 }
 
 impl DmlsGroup {
+    /// The epoch id, or `UseAfterEviction`: an evicted group can export
+    /// nothing, and any member can evict us, so this must not panic.
+    fn epoch_id_unless_evicted(
+        &self,
+        crypto: &impl openmls_traits::crypto::OpenMlsCrypto,
+    ) -> Result<openmls_traits::dmls_traits::DmlsEpoch, crate::group::MlsGroupStateError> {
+        self.derive_epoch_id(crypto)
+            .map_err(|_| crate::group::MlsGroupStateError::UseAfterEviction)
+    }
+
     /// Add members to the group.
     pub fn add_members<Provider: OpenDmlsProvider>(
         &mut self,
@@ -57,7 +67,7 @@ impl DmlsGroup {
         (DmlsMessageOut, MlsMessageOut, Option<GroupInfo>),
         AddMembersError<<Provider as OpenMlsProvider>::StorageError>,
     > {
-        let epoch = self.derive_epoch_id(provider.crypto()).unwrap();
+        let epoch = self.epoch_id_unless_evicted(provider.crypto())?;
         let provider = provider.provider_for_epoch(epoch.clone());
         let (mls_message, welcome, group_info) =
             self.0.add_members(&provider, signer, key_packages)?;
@@ -80,7 +90,7 @@ impl DmlsGroup {
         (DmlsMessageOut, Option<MlsMessageOut>, Option<GroupInfo>),
         RemoveMembersError<<Provider as OpenMlsProvider>::StorageError>,
     > {
-        let epoch = self.derive_epoch_id(provider.crypto()).unwrap();
+        let epoch = self.epoch_id_unless_evicted(provider.crypto())?;
         let provider = provider.provider_for_epoch(epoch.clone());
         let (mls_message, welcome, group_info) =
             self.0.remove_members(&provider, signer, members)?;
@@ -120,7 +130,7 @@ impl DmlsGroup {
         leaf_node_parameters: LeafNodeParameters,
     ) -> Result<DmlsCommitMessageBundle, SelfUpdateError<<Provider as OpenMlsProvider>::StorageError>>
     {
-        let epoch = self.derive_epoch_id(provider.crypto()).unwrap();
+        let epoch = self.epoch_id_unless_evicted(provider.crypto())?;
         let provider = provider.provider_for_epoch(epoch.clone());
         let (message, welcome, group_info) = self
             .0
@@ -139,7 +149,10 @@ impl DmlsGroup {
         &mut self,
         provider: &Provider,
     ) -> Result<(), <Provider as OpenMlsProvider>::StorageError> {
-        let epoch = self.derive_epoch_id(provider.crypto()).unwrap();
+        // An evicted group has no epoch id and nothing pending.
+        let Ok(epoch) = self.derive_epoch_id(provider.crypto()) else {
+            return Ok(());
+        };
         let provider = provider.provider_for_epoch(epoch.clone());
         self.0.clear_pending_commit(provider.storage())?;
         Ok(())
@@ -166,7 +179,7 @@ impl DmlsGroup {
         leaf_node_parameters: LeafNodeParameters,
     ) -> Result<DmlsCommitMessageBundle, SelfUpdateError<<Provider as OpenMlsProvider>::StorageError>>
     {
-        let epoch = self.derive_epoch_id(provider.crypto()).unwrap();
+        let epoch = self.epoch_id_unless_evicted(provider.crypto())?;
         let provider = provider.provider_for_epoch(epoch.clone());
 
         // Build a commit on the inner MlsGroup using its commit_builder API:
@@ -222,7 +235,7 @@ impl DmlsGroup {
         leaf_node_parameters: LeafNodeParameters,
     ) -> Result<DmlsCommitMessageBundle, SelfUpdateError<<Provider as OpenMlsProvider>::StorageError>>
     {
-        let epoch = self.derive_epoch_id(provider.crypto()).unwrap();
+        let epoch = self.epoch_id_unless_evicted(provider.crypto())?;
         let provider = provider.provider_for_epoch(epoch.clone());
 
         // Build via commit_builder so all proposal types coexist in one
@@ -269,7 +282,7 @@ impl DmlsGroup {
         signer: &impl Signer,
         message: &[u8],
     ) -> Result<MlsMessageOut, CreateMessageError> {
-        let epoch = self.derive_epoch_id(provider.crypto()).unwrap();
+        let epoch = self.epoch_id_unless_evicted(provider.crypto())?;
         let provider = provider.provider_for_epoch(epoch);
         self.0.create_message(&provider, signer, message)
     }

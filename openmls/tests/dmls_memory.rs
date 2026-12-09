@@ -199,6 +199,68 @@ fn memory_backed_dmls_commit_roundtrip() {
         .unwrap();
 }
 
+/// A member that a commit removes merges it without a panic (it has no new
+/// epoch to move to), and its group then refuses to be used.
+#[test]
+fn a_removed_member_merges_the_commit_that_removes_it() {
+    let ciphersuite = Ciphersuite::MLS_128_DHKEMX25519_CHACHA20POLY1305_SHA256_Ed25519;
+    let alice_provider = MemProvider::default();
+    let (mut alice_group, _, alice_signer) = create_alice_group(ciphersuite, &alice_provider);
+    let bob_provider = MemProvider::default();
+    let (bob_credential, bob_signer) =
+        new_credential(&bob_provider, b"Bob", ciphersuite.signature_algorithm());
+    let bob_kpb = KeyPackage::builder()
+        .build(ciphersuite, &bob_provider, &bob_signer, bob_credential)
+        .unwrap();
+    let (_, welcome, _) = alice_group
+        .add_members(
+            &alice_provider,
+            &alice_signer,
+            &[bob_kpb.key_package().clone()],
+        )
+        .unwrap();
+    alice_group.merge_pending_commit(&alice_provider).unwrap();
+    let bob_staged_welcome = StagedWelcome::new_from_welcome(
+        &bob_provider,
+        &MlsGroupJoinConfig::builder().build(),
+        welcome.into_welcome().unwrap(),
+        None,
+    )
+    .unwrap();
+    let mut bob_group = DmlsGroup::from_staged_welcome(&bob_provider, bob_staged_welcome).unwrap();
+
+    let (removal, ..) = alice_group
+        .remove_members(
+            &alice_provider,
+            &alice_signer,
+            &[bob_group.own_leaf_index()],
+        )
+        .unwrap();
+    let removal =
+        DmlsMessageIn::tls_deserialize_exact(removal.tls_serialize_detached().unwrap().as_slice())
+            .unwrap();
+    assert_eq!(removal.group_id(), Some(alice_group.group_id()));
+
+    let processed = bob_group.process_message(&bob_provider, removal).unwrap();
+    let ProcessedMessageContent::StagedCommitMessage(staged_commit) = processed.into_content()
+    else {
+        panic!("Expected a staged commit message");
+    };
+    bob_group
+        .merge_staged_commit(&bob_provider, *staged_commit)
+        .unwrap();
+
+    assert!(!bob_group.is_active());
+    assert!(bob_group.derive_epoch_id(bob_provider.crypto()).is_err());
+    bob_group.clear_pending_commit(&bob_provider).unwrap();
+    bob_group
+        .self_update(&bob_provider, &bob_signer, LeafNodeParameters::default())
+        .unwrap_err();
+    bob_group
+        .create_message(&bob_provider, &bob_signer, b"hello")
+        .unwrap_err();
+}
+
 #[test]
 fn a_group_is_created_with_the_group_id_given() {
     let ciphersuite = Ciphersuite::MLS_128_DHKEMX25519_CHACHA20POLY1305_SHA256_Ed25519;
