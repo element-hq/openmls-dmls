@@ -300,6 +300,33 @@ impl DmlsGroup {
         leaf_node_parameters: LeafNodeParameters,
     ) -> Result<DmlsCommitMessageBundle, SelfUpdateError<<Provider as OpenMlsProvider>::StorageError>>
     {
+        self.commit_changing_signer(
+            provider,
+            signer,
+            key_packages_to_add,
+            leaf_indices_to_remove,
+            update_others,
+            leaf_node_parameters,
+            None,
+        )
+    }
+
+    /// [`Self::commit_with_membership_changes`], which also moves our leaf
+    /// to `new_signer`'s credential and signature key, if given: the commit
+    /// is signed by `signer` (the key the leaf has now), the new leaf node
+    /// by the new one.
+    #[allow(clippy::too_many_arguments)]
+    pub fn commit_changing_signer<Provider: OpenDmlsProvider, S: Signer>(
+        &mut self,
+        provider: &Provider,
+        signer: &S,
+        key_packages_to_add: Vec<KeyPackage>,
+        leaf_indices_to_remove: Vec<LeafNodeIndex>,
+        update_others: Vec<UpdateOtherProposal>,
+        leaf_node_parameters: LeafNodeParameters,
+        new_signer: Option<crate::credentials::NewSignerBundle<'_, S>>,
+    ) -> Result<DmlsCommitMessageBundle, SelfUpdateError<<Provider as OpenMlsProvider>::StorageError>>
+    {
         let epoch = self.epoch_id_unless_evicted(provider.crypto())?;
         let provider = provider.provider_for_epoch(epoch.clone());
 
@@ -319,9 +346,18 @@ impl DmlsGroup {
             .leaf_node_parameters(leaf_node_parameters)
             .consume_proposal_store(false)
             .force_self_update(true)
-            .load_psks(provider.storage())?
-            .build(provider.rand(), provider.crypto(), signer, |_| true)?
-            .stage_commit(&provider)?;
+            .load_psks(provider.storage())?;
+        let bundle = match new_signer {
+            Some(new_signer) => bundle.build_with_new_signer(
+                provider.rand(),
+                provider.crypto(),
+                signer,
+                new_signer,
+                |_| true,
+            )?,
+            None => bundle.build(provider.rand(), provider.crypto(), signer, |_| true)?,
+        }
+        .stage_commit(&provider)?;
 
         let (message, welcome, group_info) = bundle.into_contents();
         let dmls_message = DmlsMessageOut { epoch, message };
