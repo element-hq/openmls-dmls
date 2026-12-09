@@ -876,6 +876,7 @@ impl<C: Codec, ConnectionRef: Borrow<Connection>> StorageProvider<STORAGE_PROVID
 }
 
 #[derive(Serialize, Deserialize)]
+#[allow(dead_code)] // not constructed in this fork
 struct Aad(Vec<u8>);
 
 impl Entity<STORAGE_PROVIDER_VERSION> for Aad {}
