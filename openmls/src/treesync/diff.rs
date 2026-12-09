@@ -46,7 +46,6 @@ use crate::{
         },
         MlsBinaryTreeDiff, StagedMlsBinaryTreeDiff,
     },
-    ciphersuite::Secret,
     error::LibraryError,
     messages::PathSecret,
     treesync::RatchetTree,
@@ -269,15 +268,11 @@ impl TreeSyncDiff<'_> {
     /// Returns an error if the leaf is not in the tree
     fn derive_path(
         &self,
-        rand: &impl OpenMlsRand,
         crypto: &impl OpenMlsCrypto,
         ciphersuite: Ciphersuite,
         leaf_index: LeafNodeIndex,
+        path_secret: PathSecret,
     ) -> Result<PathDerivationResult, LibraryError> {
-        let path_secret = PathSecret::from(
-            Secret::random(ciphersuite, rand).map_err(LibraryError::unexpected_crypto_error)?,
-        );
-
         let path_indices = self.filtered_direct_path(leaf_index);
 
         ParentNode::derive_path(crypto, ciphersuite, path_secret, path_indices)
@@ -313,21 +308,31 @@ impl TreeSyncDiff<'_> {
             self.add_leaf(leaf_node)?;
         }
 
+        // The path secret is derived from the new leaf's private key, so
+        // that a sibling device holding that key (one of several sharing
+        // this leaf) can follow the commit: see `derive_sibling_path`.
+        //
+        // Known limitation: the path secret, and with it the commit secret,
+        // stays derivable for as long as the leaf's private key is kept,
+        // where RFC 9420 has the committer sample and then delete it.
+        // Deriving both from a seed that is deleted, and that siblings get
+        // sealed in the leaf node, would restore that.
+        let leaf_keypair = EncryptionKeyPair::random(rand, crypto, ciphersuite)?;
+        let path_secret = leaf_keypair.sibling_path_secret(crypto, ciphersuite)?;
+
         // We calculate the parent hash so that we can use it for a fresh leaf
         let (path, update_path_nodes, parent_keypairs, commit_secret) =
-            self.derive_path(rand, crypto, ciphersuite, leaf_index)?;
+            self.derive_path(crypto, ciphersuite, leaf_index, path_secret)?;
         let parent_hash = self.process_update_path(crypto, ciphersuite, leaf_index, path)?;
 
         // We generate the new leaf with all parameters
         let (leaf_node, node_keypair) = LeafNode::new_with_parent_hash(
-            rand,
-            crypto,
-            ciphersuite,
             &parent_hash,
             leaf_node_params,
             group_id,
             leaf_index,
             signer,
+            leaf_keypair,
         )?;
 
         // We insert the fresh leaf into the tree.

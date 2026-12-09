@@ -198,6 +198,25 @@ impl EncryptionKeyPair {
         store.delete_encryption_key_pair(self.public_key())
     }
 
+    /// The first path secret of a commit that brings in this key pair as
+    /// its leaf key.
+    pub(crate) fn sibling_path_secret(
+        &self,
+        crypto: &impl OpenMlsCrypto,
+        ciphersuite: Ciphersuite,
+    ) -> Result<crate::messages::PathSecret, LibraryError> {
+        Secret::from_slice(&self.private_key.key)
+            .kdf_expand_label(
+                crypto,
+                ciphersuite,
+                "sibling path",
+                b"",
+                ciphersuite.hash_length(),
+            )
+            .map(Into::into)
+            .map_err(LibraryError::unexpected_crypto_error)
+    }
+
     pub(crate) fn public_key(&self) -> &EncryptionKey {
         &self.public_key
     }

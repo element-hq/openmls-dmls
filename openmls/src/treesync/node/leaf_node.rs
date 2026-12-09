@@ -1,7 +1,5 @@
 //! This module contains the [`LeafNode`] struct and its implementation.
-use openmls_traits::{
-    crypto::OpenMlsCrypto, random::OpenMlsRand, signatures::Signer, types::Ciphersuite,
-};
+use openmls_traits::{signatures::Signer, types::Ciphersuite};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tls_codec::{
@@ -262,17 +260,13 @@ impl LeafNode {
     /// New [`LeafNode`] with a parent hash.
     #[allow(clippy::too_many_arguments)]
     pub(in crate::treesync) fn new_with_parent_hash(
-        rand: &impl OpenMlsRand,
-        crypto: &impl OpenMlsCrypto,
-        ciphersuite: Ciphersuite,
         parent_hash: &[u8],
         leaf_node_params: UpdateLeafNodeParams,
         group_id: GroupId,
         leaf_index: LeafNodeIndex,
         signer: &impl Signer,
+        encryption_key_pair: EncryptionKeyPair,
     ) -> Result<(Self, EncryptionKeyPair), LibraryError> {
-        let encryption_key_pair = EncryptionKeyPair::random(rand, crypto, ciphersuite)?;
-
         let leaf_node_tbs = LeafNodeTbs::new(
             encryption_key_pair.public_key().clone(),
             leaf_node_params.credential_with_key,
