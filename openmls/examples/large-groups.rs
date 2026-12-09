@@ -45,7 +45,7 @@ impl Member {
         let storage = self.provider.storage();
 
         let mut serializable_storage = SerializableStore::default();
-        for (key, value) in &*storage.values.read().unwrap() {
+        for (key, value) in &*storage.values() {
             serializable_storage
                 .values
                 .insert(BASE64_STANDARD.encode(key), BASE64_STANDARD.encode(value));
@@ -66,7 +66,7 @@ impl Member {
         let group_id: GroupId = serde_json::from_slice(group_id).unwrap();
 
         let provider = OpenMlsRustCrypto::default();
-        let mut ks_map = provider.storage().values.write().unwrap();
+        let mut ks_map = provider.storage().values_mut();
         for (key, value) in serializable_storage.values {
             ks_map.insert(
                 BASE64_STANDARD.decode(key).unwrap(),

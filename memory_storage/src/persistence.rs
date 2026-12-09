@@ -28,7 +28,7 @@ impl super::MemoryStorage {
         let writer = BufWriter::new(output_file);
 
         let mut ser_ks = SerializableKeyStore::default();
-        for (key, value) in &*self.values.read().unwrap() {
+        for (key, value) in &*self.values() {
             ser_ks.values.insert(
                 base64::prelude::BASE64_STANDARD.encode(key),
                 base64::prelude::BASE64_STANDARD.encode(value),
@@ -57,7 +57,7 @@ impl super::MemoryStorage {
         // Read the JSON contents of the file as an instance of `SerializableKeyStore`.
         match serde_json::from_reader::<BufReader<&File>, SerializableKeyStore>(reader) {
             Ok(ser_ks) => {
-                let mut ks_map = self.values.write().unwrap();
+                let mut ks_map = self.values_mut();
                 for (key, value) in ser_ks.values {
                     ks_map.insert(
                         base64::prelude::BASE64_STANDARD.decode(key).unwrap(),

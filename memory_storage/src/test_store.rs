@@ -52,7 +52,7 @@ impl StorageProvider<V_TEST> for MemoryStorage {
         println!("getting key package at {key:?} for version {V_TEST}");
         println!(
             "the whole store when trying to get the key package: {:?}",
-            self.values.read().unwrap()
+            self.values()
         );
         self.read(KEY_PACKAGE_LABEL, &key)
     }
