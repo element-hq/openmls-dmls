@@ -48,10 +48,13 @@ fn clone_encryption_key_pairs(
     origin_epoch_id: &[u8],
     destination_epoch_id: &[u8],
 ) -> Result<(), rusqlite::Error> {
+    // `OR IGNORE`: see comment on `StorableEncryptionKeyPairRef::store`.
+    // Duplicates by `public_key` are fine; we just want to ensure the row
+    // exists, not double-write.
     connection.execute(
-        "INSERT INTO openmls_encryption_keys (public_key, key_pair, provider_version, dmls_epoch_id) 
-        SELECT public_key, key_pair, provider_version, ?1 
-        FROM openmls_encryption_keys 
+        "INSERT OR IGNORE INTO openmls_encryption_keys (public_key, key_pair, provider_version, dmls_epoch_id)
+        SELECT public_key, key_pair, provider_version, ?1
+        FROM openmls_encryption_keys
         WHERE dmls_epoch_id = ?2",
         params![destination_epoch_id, origin_epoch_id],
     )?;
@@ -60,12 +63,23 @@ fn clone_encryption_key_pairs(
 
 fn delete_encryption_key_pairs(
     connection: &Connection,
-    epoch_id: &[u8],
+    _epoch_id: &[u8],
 ) -> Result<(), rusqlite::Error> {
-    connection.execute(
-        "DELETE FROM openmls_encryption_keys WHERE dmls_epoch_id = ?1",
-        params![epoch_id],
-    )?;
+    // No-op intentionally: the `openmls_encryption_keys` table uses
+    // `public_key` as its PRIMARY KEY (global across DMLS slices), so each
+    // HPKE key only ever exists in one row. The clone-then-delete dance in
+    // `merge_staged_commit` would otherwise eliminate keys we still need
+    // (e.g. Carol's self-updated leaf keypair gets staged with
+    // `dmls_epoch_id=temp_new_epoch`, the clone to the final epoch is a
+    // no-op due to the PK constraint + `OR IGNORE`, and then the
+    // `delete_epoch_data(temp_new_epoch)` cleanup removes the only row —
+    // breaking later fork-merge UpdateOther receivers who need that key).
+    //
+    // Letting keys persist is a small constant per-self-update overhead;
+    // a deferred GC sweep can clean them up later if memory pressure
+    // becomes an issue. The slice-scoped delete is preserved for the
+    // other slice-partitioned tables in `delete_epoch_data`.
+    let _ = connection;
     Ok(())
 }
 

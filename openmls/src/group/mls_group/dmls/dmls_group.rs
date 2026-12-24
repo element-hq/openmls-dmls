@@ -140,23 +140,35 @@ impl DmlsGroup {
             .storage()
             .storage_provider_for_epoch(temp_new_epoch);
 
-        let init_secret = staged_commit.init_secret().unwrap().clone();
+        // `init_secret` is `None` when the staged commit represents a
+        // self-removal — we're being removed and won't derive a new epoch
+        // secret because we can't decrypt anyway. In that case we skip the
+        // PPRF puncturing of the old epoch's init_secret (there's nothing
+        // to puncture against — we're no longer participating) and just
+        // pass the commit through merge_staged_commit_inner to update
+        // local state to "inactive".
+        let init_secret = staged_commit.init_secret().cloned();
 
         // All operations are now done on the new epoch storage
         self.0
             .merge_staged_commit_inner(&temp_new_epoch_storage, staged_commit)?;
 
-        // Store the init secret of the old epoch in the old storage
-
-        // TODO: Remove unwraps
-        let mut old_epoch_secrets: GroupEpochSecrets = old_epoch_storage
-            .group_epoch_secrets(self.group_id())
-            .unwrap()
-            .unwrap();
-        old_epoch_secrets.set_init_secret(init_secret);
-        old_epoch_storage
-            .write_group_epoch_secrets(self.group_id(), &old_epoch_secrets)
-            .unwrap();
+        if let Some(init_secret) = init_secret {
+            // Store the init secret of the old epoch in the old storage
+            // (with the PPRF state from the new commit's derivation, which
+            // automatically punctures the input that just got consumed —
+            // that's where DMLS's forward secrecy lives).
+            //
+            // TODO: Remove unwraps
+            let mut old_epoch_secrets: GroupEpochSecrets = old_epoch_storage
+                .group_epoch_secrets(self.group_id())
+                .unwrap()
+                .unwrap();
+            old_epoch_secrets.set_init_secret(init_secret);
+            old_epoch_storage
+                .write_group_epoch_secrets(self.group_id(), &old_epoch_secrets)
+                .unwrap();
+        }
 
         // Clear the pending commit in the old epoch storage
         old_epoch_storage

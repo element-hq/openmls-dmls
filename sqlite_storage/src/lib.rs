@@ -41,6 +41,7 @@ mod storage_provider;
 mod wrappers;
 
 pub use codec::Codec;
+pub use rusqlite;
 pub use rusqlite::Connection;
 pub use storage_provider::SqliteStorageProvider;
 

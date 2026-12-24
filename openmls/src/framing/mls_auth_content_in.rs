@@ -187,6 +187,17 @@ impl VerifiableAuthenticatedContentIn {
     pub(crate) fn content_type(&self) -> ContentType {
         self.tbs.content.body.content_type()
     }
+
+    /// Get a reference to the inner [`FramedContentBodyIn`]. Used by the
+    /// DMLS-port machinery in `MlsGroup::read_decryption_keypairs` to peek
+    /// at a commit's inline proposals before path-decryption — specifically
+    /// to find any `UpdateOther` proposals targeting our own leaf so we
+    /// can include the corresponding HPKE keypair in the candidate set
+    /// (which lives in our own extremity's storage slice, not the base
+    /// slice the commit is being processed against).
+    pub(crate) fn body(&self) -> &FramedContentBodyIn {
+        &self.tbs.content.body
+    }
 }
 
 impl Verifiable for VerifiableAuthenticatedContentIn {

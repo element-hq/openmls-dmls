@@ -408,6 +408,39 @@ pub enum ProposalValidationError {
     /// Regular Commits may not contain ExternalInit proposals, but one was found
     #[error("Found ExternalInit proposal in regular commit")]
     ExternalInitProposalInRegularCommit,
+    /// DMLS UpdateOther proposal targets a leaf index that is blank or
+    /// outside the tree.
+    #[error("UpdateOther proposal targets a blank or out-of-range leaf.")]
+    UpdateOtherTargetNotPresent,
+    /// DMLS UpdateOther proposal carries a leaf whose signing identity does
+    /// not match the existing leaf at the target index. The proposal is
+    /// supposed to swap a peer's leaf for a *freshly-signed* leaf of the
+    /// *same owner*; a mismatch would be a leaf-hijack attempt.
+    #[error(
+        "UpdateOther proposal's new leaf has a different signing identity \
+         (signature key or credential) than the existing leaf at the target."
+    )]
+    UpdateOtherIdentityMismatch,
+    /// DMLS UpdateOther proposal carries a leaf whose
+    /// [`crate::extensions::GenerationExtension`] is not strictly greater
+    /// than the existing leaf's generation. The replacement must monotonically
+    /// advance the generation counter (gen 0 == no extension); equal or lower
+    /// generations would allow downgrade / rollback to a stale leaf.
+    #[error(
+        "UpdateOther proposal's new leaf's GenerationExtension is not \
+         strictly greater than the existing leaf's generation."
+    )]
+    UpdateOtherGenerationNotMonotonic,
+    /// DMLS UpdateOther proposal carries a leaf whose
+    /// [`crate::extensions::GenerationExtension`] is bound to a different
+    /// group than the one this commit is targeting. The extension is meant
+    /// to be group-scoped; cross-group binding would let a leaf from another
+    /// group be replayed into this one.
+    #[error(
+        "UpdateOther proposal's new leaf's GenerationExtension is bound to \
+         a different group_id than the target group."
+    )]
+    UpdateOtherGenerationGroupIdMismatch,
 }
 
 /// External Commit validaton error

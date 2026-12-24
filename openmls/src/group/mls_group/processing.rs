@@ -69,7 +69,8 @@ impl MlsGroup {
         // If this is a commit, we need to load the private key material we need for decryption.
         let (old_epoch_keypairs, leaf_node_keypairs) =
             if let ContentType::Commit = unverified_message.content_type() {
-                self.read_decryption_keypairs(provider, &self.own_leaf_nodes)?
+                let body = unverified_message.verifiable_content().body();
+                self.read_decryption_keypairs(provider, &self.own_leaf_nodes, body)?
             } else {
                 (vec![], vec![])
             };
@@ -208,10 +209,24 @@ impl MlsGroup {
     }
 
     /// Helper function to read decryption keypairs.
+    ///
+    /// `incoming_body` is the parsed body of the commit message we're about
+    /// to process; we walk its inline proposals for any
+    /// `UpdateOtherProposal` targeting OUR own leaf, and add the keypair
+    /// for that proposal's *new* leaf to the candidate set. This handles
+    /// the DMLS fork-merge case where a peer's resolver commit imports
+    /// our self-updated leaf via UpdateOther — the corresponding HPKE
+    /// private key was stored when WE did our original self_update at
+    /// some sibling extremity's slice, and the slice-agnostic
+    /// `encryption_key_pair` lookup on phnx-dmls-port makes it findable
+    /// regardless of which slice the commit is being processed against
+    /// (provided `store_epoch_keypairs` has mirrored it into the global
+    /// `openmls_encryption_keys` index, which it now does).
     pub(super) fn read_decryption_keypairs(
         &self,
         provider: &impl OpenMlsProvider,
         own_leaf_nodes: &[LeafNode],
+        incoming_body: &crate::framing::mls_content_in::FramedContentBodyIn,
     ) -> Result<(Vec<EncryptionKeyPair>, Vec<EncryptionKeyPair>), StageCommitError> {
         // All keys from the previous epoch are potential decryption keypairs.
         let old_epoch_keypairs = self.read_epoch_keypairs(provider.storage()).map_err(|e| {
@@ -222,13 +237,38 @@ impl MlsGroup {
         // If we are processing an update proposal that originally came from
         // us, the keypair corresponding to the leaf in the update is also a
         // potential decryption keypair.
-        let leaf_node_keypairs = own_leaf_nodes
+        let mut leaf_node_keypairs = own_leaf_nodes
             .iter()
             .map(|leaf_node| {
                 EncryptionKeyPair::read(provider, leaf_node.encryption_key())
                     .ok_or(StageCommitError::MissingDecryptionKey)
             })
             .collect::<Result<Vec<EncryptionKeyPair>, StageCommitError>>()?;
+
+        // DMLS extension: walk the commit's inline proposals for any
+        // UpdateOther targeting our own leaf. For each such proposal's new
+        // leaf, look up the keypair via the global (slice-agnostic) lookup
+        // and add to candidates. Silently skip if the keypair isn't in
+        // storage — that's the "this UpdateOther was for someone else"
+        // case, where the key would be a peer's private key we couldn't
+        // have anyway.
+        use crate::framing::mls_content_in::FramedContentBodyIn;
+        if let FramedContentBodyIn::Commit(commit) = incoming_body {
+            let own_idx = self.own_leaf_index();
+            for prop_or_ref in commit.proposals_ref() {
+                if let crate::messages::proposals_in::ProposalOrRefIn::Proposal(
+                    crate::messages::proposals_in::ProposalIn::UpdateOther(update_other),
+                ) = prop_or_ref
+                {
+                    if update_other.member() == own_idx {
+                        let enc_key = update_other.leaf_node_encryption_key();
+                        if let Some(kp) = EncryptionKeyPair::read(provider, enc_key) {
+                            leaf_node_keypairs.push(kp);
+                        }
+                    }
+                }
+            }
+        }
 
         Ok((old_epoch_keypairs, leaf_node_keypairs))
     }

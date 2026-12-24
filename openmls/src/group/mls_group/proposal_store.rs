@@ -12,7 +12,7 @@ use crate::{
     group::errors::*,
     messages::proposals::{
         AddProposal, PreSharedKeyProposal, Proposal, ProposalOrRef, ProposalOrRefType,
-        ProposalType, RemoveProposal, UpdateProposal,
+        ProposalType, RemoveProposal, UpdateOtherProposal, UpdateProposal,
     },
     utils::vector_converter,
 };
@@ -365,6 +365,25 @@ impl ProposalQueue {
         })
     }
 
+    /// Returns an iterator over all UpdateOther proposals in the queue in
+    /// the order of the Commit message. (DMLS extension; see
+    /// [`UpdateOtherProposal`].)
+    pub(crate) fn update_other_proposals(
+        &self,
+    ) -> impl Iterator<Item = QueuedUpdateOtherProposal> {
+        self.queued_proposals().filter_map(|queued_proposal| {
+            if let Proposal::UpdateOther(update_other_proposal) = queued_proposal.proposal() {
+                let sender = queued_proposal.sender();
+                Some(QueuedUpdateOtherProposal {
+                    update_other_proposal,
+                    sender,
+                })
+            } else {
+                None
+            }
+        })
+    }
+
     /// Returns an iterator over all PresharedKey proposals in the queue
     /// in the order of the the Commit message
     pub(crate) fn psk_proposals(&self) -> impl Iterator<Item = QueuedPskProposal> {
@@ -511,6 +530,16 @@ impl ProposalQueue {
                     };
                     register_member_specific_proposal(*removed, queued_proposal);
                 }
+                Proposal::UpdateOther(ref update_other) => {
+                    // DMLS: register UpdateOther against the *target* leaf, not
+                    // the sender. It cannot target the sender's own leaf — that
+                    // is a malformed commit and is rejected by application-layer
+                    // validation. We treat it as member-specific so it competes
+                    // with any Update/Remove proposals on the same leaf via the
+                    // `has_lower_priority_than` resolution logic.
+                    let target = update_other.member();
+                    register_member_specific_proposal(target, queued_proposal);
+                }
                 Proposal::Custom(_) => {
                     // Other/unknown proposals are always considered valid and
                     // have to be checked by the application instead.
@@ -642,6 +671,16 @@ impl ProposalQueue {
                         return Err(ProposalQueueError::SelfRemoveFromNonMember);
                     };
                     register_member_specific_proposal(*removed, queued_proposal);
+                }
+                Proposal::UpdateOther(ref update_other) => {
+                    // DMLS: register UpdateOther against the *target* leaf, not
+                    // the sender. It cannot target the sender's own leaf — that
+                    // is a malformed commit and is rejected by application-layer
+                    // validation. We treat it as member-specific so it competes
+                    // with any Update/Remove proposals on the same leaf via the
+                    // `has_lower_priority_than` resolution logic.
+                    let target = update_other.member();
+                    register_member_specific_proposal(target, queued_proposal);
                 }
                 Proposal::Custom(_) => {
                     // Other/unknown proposals are always considered valid and
@@ -789,6 +828,26 @@ impl QueuedUpdateProposal<'_> {
     }
 
     /// Returns a reference to the sender
+    pub fn sender(&self) -> &Sender {
+        self.sender
+    }
+}
+
+/// A queued UpdateOther proposal (DMLS extension; see [`UpdateOtherProposal`]).
+#[derive(PartialEq, Eq, Debug)]
+pub struct QueuedUpdateOtherProposal<'a> {
+    update_other_proposal: &'a UpdateOtherProposal,
+    sender: &'a Sender,
+}
+
+impl QueuedUpdateOtherProposal<'_> {
+    /// Returns a reference to the proposal.
+    pub fn update_other_proposal(&self) -> &UpdateOtherProposal {
+        self.update_other_proposal
+    }
+
+    /// Returns a reference to the sender (the member who emitted the
+    /// resolution commit, *not* the target whose leaf is being replaced).
     pub fn sender(&self) -> &Sender {
         self.sender
     }

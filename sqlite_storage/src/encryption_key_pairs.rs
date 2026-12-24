@@ -24,19 +24,32 @@ impl<EncryptionKeyPair: Entity<STORAGE_PROVIDER_VERSION>>
     pub(super) fn load<C: Codec, EncryptionKey: Key<STORAGE_PROVIDER_VERSION>>(
         connection: &Connection,
         public_key: &EncryptionKey,
-        epoch_id: &[u8],
+        _epoch_id: &[u8],
     ) -> Result<Option<EncryptionKeyPair>, rusqlite::Error> {
+        // Intentionally slice-AGNOSTIC: the `public_key` column is already a
+        // PRIMARY KEY on this table, so each HPKE public key exists at most
+        // once globally — tagging it with a `dmls_epoch_id` was just metadata
+        // about which slice originally wrote it. Filtering lookup by
+        // dmls_epoch_id meant DMLS fork-merge couldn't find a peer's *own*
+        // private key when their leaf was imported into a sibling extremity
+        // via UpdateOtherProposal (the key lived in their original
+        // extremity's slice, not the slice the merger commit was being
+        // processed against).
+        //
+        // The `_epoch_id` parameter is retained for ABI compatibility with
+        // other StorageProvider callers but unused. `delete_encryption_key_pairs`
+        // (the slice-scoped cleanup hook) is still slice-filtered — see
+        // `dmls.rs:61`.
+        let _ = _epoch_id;
         connection
             .query_row(
-                "SELECT key_pair 
-                FROM openmls_encryption_keys 
-                WHERE public_key = ?1 
-                    AND provider_version = ?2 
-                    AND dmls_epoch_id = ?3",
+                "SELECT key_pair
+                FROM openmls_encryption_keys
+                WHERE public_key = ?1
+                    AND provider_version = ?2",
                 params![
                     KeyRefWrapper::<C, _>(public_key, PhantomData),
                     STORAGE_PROVIDER_VERSION,
-                    epoch_id
                 ],
                 Self::from_row::<C>,
             )
@@ -59,8 +72,14 @@ impl<EncryptionKeyPair: Entity<STORAGE_PROVIDER_VERSION>>
         public_key: &EncryptionKey,
         epoch_id: &[u8],
     ) -> Result<(), rusqlite::Error> {
+        // `OR IGNORE`: the table's PRIMARY KEY is `public_key`; the same
+        // pub key can show up multiple times in this codepath (clone
+        // operations, the DMLS-port `store_epoch_keypairs` mirror, etc.)
+        // and we don't want to fail on duplicates — the keypair material
+        // is the same in every write because the public key uniquely
+        // determines the private key.
         connection.execute(
-            "INSERT INTO openmls_encryption_keys (public_key, key_pair, provider_version, dmls_epoch_id) 
+            "INSERT OR IGNORE INTO openmls_encryption_keys (public_key, key_pair, provider_version, dmls_epoch_id)
             VALUES (?1, ?2, ?3, ?4)",
             params![
                 KeyRefWrapper::<C, _>(public_key, PhantomData),

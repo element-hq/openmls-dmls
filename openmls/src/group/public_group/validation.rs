@@ -221,6 +221,35 @@ impl PublicGroup {
 
         // Collect encryption keys from add proposals, update proposals, the
         // commit leaf node and path keys
+        //
+        // DMLS: UpdateOther proposals (CRIT-3 in SECURITY_AUDIT.md) rotate
+        // the target leaf's encryption_key, so they have to participate
+        // in the uniqueness check too — otherwise a peer could submit an
+        // UpdateOther whose new leaf reuses some other in-group member's
+        // current encryption_key and silently end up with two tree leaves
+        // sharing a key. The existing-leaf-being-replaced needs to be
+        // excluded from `encryption_key_set` so the swap doesn't trivially
+        // conflict with itself.
+        let update_other_targets: HashSet<LeafNodeIndex> = proposal_queue
+            .update_other_proposals()
+            .map(|p| p.update_other_proposal().member())
+            .collect();
+
+        // Re-initialize encryption_key_set excluding members being replaced
+        // in-place by UpdateOther. (Re-doing this carefully rather than
+        // mutating in place because the original initialization loop above
+        // already populated the set.)
+        for Member {
+            index,
+            encryption_key,
+            ..
+        } in self.treesync().full_leave_members()
+        {
+            if update_other_targets.contains(&index) {
+                encryption_key_set.remove(&encryption_key);
+            }
+        }
+
         let encryption_keys = proposal_queue
             .add_proposals()
             .map(|add_proposal| {
@@ -242,6 +271,19 @@ impl PublicGroup {
                     .as_slice()
                     .to_vec()
             }))
+            .chain(
+                proposal_queue
+                    .update_other_proposals()
+                    .map(|update_other_proposal| {
+                        update_other_proposal
+                            .update_other_proposal()
+                            .leaf_node()
+                            .encryption_key()
+                            .key()
+                            .as_slice()
+                            .to_vec()
+                    }),
+            )
             .chain(commit.and_then(|commit| {
                 commit
                     .path
@@ -451,6 +493,118 @@ impl PublicGroup {
 
             // https://validation.openmls.tech/#valn0601
             self.validate_leaf_node(update_proposal.update_proposal().leaf_node())?;
+        }
+        Ok(())
+    }
+
+    /// Validate DMLS UpdateOther proposals (port from openmls-uhoreg).
+    ///
+    /// UpdateOther replaces the leaf at `member` in place with a
+    /// freshly-signed [`LeafNode`] minted by the *same owner* as the
+    /// existing leaf. The protocol-level validity check that lives in
+    /// [`crate::messages::proposals_in::UpdateOtherProposalIn::validate`]
+    /// only proves the proposed leaf is self-signed under its own embedded
+    /// signature key — it cannot, by itself, prove the proposed leaf was
+    /// signed by the *same identity* as the leaf it replaces, because that
+    /// check needs access to the tree (which the per-proposal validator
+    /// doesn't have).
+    ///
+    /// Without this check, any group member can mint a fresh
+    /// [`crate::ciphersuite::signature::SignatureKeyPair`], sign a leaf
+    /// under it, and submit `UpdateOther { member: <victim's index>,
+    /// leaf_node: <attacker's freshly-signed leaf> }` — and the receiver's
+    /// `apply_proposals` would happily install the attacker's leaf into the
+    /// victim's slot. That is a leaf-hijack: subsequent commits "from the
+    /// victim's slot" would be signed by the attacker's key. See
+    /// `SECURITY_AUDIT.md` CRIT-1.
+    ///
+    /// This validator therefore requires, for each UpdateOther proposal:
+    ///
+    ///  1. the target leaf index identifies a leaf currently present in
+    ///     the tree (not blank, not out-of-range);
+    ///  2. the proposed leaf's `signature_key` byte-equals the existing
+    ///     leaf's `signature_key`;
+    ///  3. the proposed leaf's `credential` byte-equals the existing
+    ///     leaf's `credential`;
+    ///  4. if the proposed leaf carries a
+    ///     [`crate::extensions::GenerationExtension`], its `generation`
+    ///     value is strictly greater than the existing leaf's generation
+    ///     (an absent extension is treated as generation 0); and
+    ///  5. if the proposed leaf carries a `GenerationExtension`, its
+    ///     embedded `group_id` matches this group's `group_id`.
+    ///
+    /// The remaining DMLS-freshness check (the target must not equal the
+    /// sender) lands in a follow-up commit — see `SECURITY_AUDIT.md`
+    /// HIGH-3.
+    pub(crate) fn validate_update_other_proposals(
+        &self,
+        proposal_queue: &ProposalQueue,
+    ) -> Result<(), ProposalValidationError> {
+        for queued in proposal_queue.update_other_proposals() {
+            let (member, new_leaf) = queued.update_other_proposal().updated();
+
+            let existing_leaf = self
+                .treesync()
+                .leaf(*member)
+                .ok_or(ProposalValidationError::UpdateOtherTargetNotPresent)?;
+
+            if existing_leaf.signature_key().as_slice() != new_leaf.signature_key().as_slice() {
+                return Err(ProposalValidationError::UpdateOtherIdentityMismatch);
+            }
+
+            if existing_leaf.credential() != new_leaf.credential() {
+                return Err(ProposalValidationError::UpdateOtherIdentityMismatch);
+            }
+
+            // DMLS: leaf-node extension whitelist + capabilities check —
+            // see SECURITY_AUDIT.md CRIT-3. Update and Add proposals get
+            // this for free via the existing validation pipeline; without
+            // it the UpdateOther path would silently accept leaves
+            // carrying leaf-illegal extensions (RatchetTree, ExternalPub,
+            // ExternalSenders, …) or insufficient capabilities.
+            //
+            // valn0601 (https://validation.openmls.tech/#valn0601):
+            // matches the Update arm at line 453 of this file.
+            self.validate_leaf_node(new_leaf)?;
+
+            // DMLS freshness check — see SECURITY_AUDIT.md CRIT-2.
+            //
+            // The GenerationExtension is what makes fork-merge sound: it
+            // gives the resolver a strict ordering to decide which of the
+            // two-or-more concurrent leaves for the same owner is "the
+            // freshest." Without monotonicity enforcement at protocol
+            // level, a peer could replay an older leaf to roll a victim
+            // back to an HPKE keypair the attacker may have previously
+            // compromised. We enforce here (in addition to whatever the
+            // DMLS-layer wrapper does) so the bound is a protocol
+            // invariant, not a policy-layer recommendation.
+            //
+            // Absent GenerationExtension on either side is treated as
+            // generation 0, matching `leaf_generation` in
+            // matrix-sdk-mls/src/group.rs. The comparison is therefore
+            // "new strictly greater than existing" regardless of presence.
+            let existing_gen = existing_leaf
+                .extensions()
+                .generation()
+                .map(|g| g.generation())
+                .unwrap_or(0);
+            if let Some(new_gen_ext) = new_leaf.extensions().generation() {
+                if new_gen_ext.generation() <= existing_gen {
+                    return Err(ProposalValidationError::UpdateOtherGenerationNotMonotonic);
+                }
+                // The extension's embedded group_id must match the current
+                // group. Otherwise an attacker could lift a fresh leaf
+                // from a peer's *other* group and re-stamp it here,
+                // breaking the cross-fork freshness contract that the
+                // extension is supposed to provide.
+                if new_gen_ext.group_id() != self.group_id() {
+                    return Err(ProposalValidationError::UpdateOtherGenerationGroupIdMismatch);
+                }
+            } else if existing_gen > 0 {
+                // Existing leaf had a Generation; new leaf doesn't =>
+                // implicit downgrade to gen 0. Reject.
+                return Err(ProposalValidationError::UpdateOtherGenerationNotMonotonic);
+            }
         }
         Ok(())
     }

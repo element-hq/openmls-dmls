@@ -422,6 +422,14 @@ impl<'a> CommitBuilder<'a, LoadedPsks> {
             .public_group
             .validate_update_proposals(&proposal_queue, builder.group.own_leaf_index())?;
 
+        // DMLS UpdateOther identity binding — see SECURITY_AUDIT.md CRIT-1.
+        // Defense-in-depth on the outgoing-commit path: a buggy DMLS layer
+        // must not be able to mint a leaf-hijacking UpdateOther locally.
+        builder
+            .group
+            .public_group
+            .validate_update_other_proposals(&proposal_queue)?;
+
         // ValSem208
         // ValSem209
         builder

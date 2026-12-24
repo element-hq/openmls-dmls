@@ -29,7 +29,12 @@ use crate::{
     STORAGE_PROVIDER_VERSION,
 };
 
-refinery::embed_migrations!("migrations");
+/// Initial schema for the storage provider. Previously applied via the
+/// `refinery` migration runner from `migrations/V1__initial.sql`; inlined here
+/// after the rusqlite-version-pin conflict described in the crate's Cargo.toml
+/// forced us to drop refinery. Use `execute_batch` (rather than per-statement
+/// `execute`) so the whole batch lands as a single transaction.
+const INIT_SQL: &str = include_str!("../migrations/V1__initial.sql");
 
 /// Storage provider for OpenMLS using Sqlite through the `rusqlite` crate.
 /// Implements the [`StorageProvider`] trait. The codec used by the storage
@@ -60,11 +65,13 @@ impl<C: Codec, ConnectionRef: Borrow<Connection>> SqliteStorageProvider<C, Conne
 }
 
 impl<C: Codec, ConnectionRef: BorrowMut<Connection>> SqliteStorageProvider<C, ConnectionRef> {
-    /// Initialize the database with the necessary tables.
-    pub fn initialize(&mut self) -> Result<(), refinery::Error> {
+    /// Initialize the database with the necessary tables. Idempotent — all
+    /// `CREATE TABLE` statements use `IF NOT EXISTS`, so it's safe to call
+    /// repeatedly against an already-initialised database.
+    pub fn initialize(&mut self) -> Result<(), rusqlite::Error> {
         let mut connection_guard = self.connection.lock().unwrap();
         let connection = connection_guard.deref_mut().borrow_mut();
-        migrations::runner().run(connection)?;
+        connection.execute_batch(INIT_SQL)?;
         Ok(())
     }
 }

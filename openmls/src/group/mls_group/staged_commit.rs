@@ -6,7 +6,8 @@ use serde::{Deserialize, Serialize};
 use tls_codec::Serialize as _;
 
 use super::proposal_store::{
-    QueuedAddProposal, QueuedPskProposal, QueuedRemoveProposal, QueuedUpdateProposal,
+    QueuedAddProposal, QueuedPskProposal, QueuedRemoveProposal, QueuedUpdateOtherProposal,
+    QueuedUpdateProposal,
 };
 
 use super::{
@@ -430,11 +431,22 @@ impl MlsGroup {
                 // Delete the old keys.
                 self.delete_previous_epoch_keypairs(storage)
                     .map_err(MergeCommitError::StorageError)?;
-                if let Some(keypair) = state.new_leaf_keypair_option {
-                    keypair
-                        .delete(storage)
-                        .map_err(MergeCommitError::StorageError)?;
-                }
+                // DMLS-port note: vanilla openmls deletes
+                // `new_leaf_keypair_option` from the standalone
+                // `openmls_encryption_keys` index here (the keypair has been
+                // re-stored in `openmls_epoch_keys_pairs` under the new
+                // epoch and is no longer needed in the standalone index).
+                // We DON'T do that, because the DMLS fork-merge case
+                // requires the keypair to remain findable in the global
+                // index for later receivers who hit an UpdateOther
+                // targeting OUR leaf (carrying our own self-updated leaf's
+                // pub key) and need to decrypt the path with our private
+                // key. Storage-wise this leaks a small constant number of
+                // keys per self_update; deferred cleanup with a GC sweep
+                // would handle that. The deleted-from-storage variable
+                // (`new_leaf_keypair_option`) is still consumed below to
+                // satisfy the compiler.
+                let _ = state.new_leaf_keypair_option;
 
                 // Empty the proposal store
                 storage
@@ -486,6 +498,12 @@ impl StagedCommit {
     /// Returns the Update proposals that are covered by the Commit message as in iterator over [QueuedUpdateProposal].
     pub fn update_proposals(&self) -> impl Iterator<Item = QueuedUpdateProposal> {
         self.staged_proposal_queue.update_proposals()
+    }
+
+    /// Returns the UpdateOther proposals covered by this Commit. DMLS
+    /// extension — see [`crate::messages::proposals::UpdateOtherProposal`].
+    pub fn update_other_proposals(&self) -> impl Iterator<Item = QueuedUpdateOtherProposal> {
+        self.staged_proposal_queue.update_other_proposals()
     }
 
     /// Returns the PresharedKey proposals that are covered by the Commit message as in iterator over [QueuedPskProposal].

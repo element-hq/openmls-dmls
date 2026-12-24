@@ -201,6 +201,13 @@ pub(crate) struct CommitIn {
 }
 
 impl CommitIn {
+    /// Read-only access to the proposal list. Used by the DMLS-port
+    /// machinery in `MlsGroup::read_decryption_keypairs` to peek at inline
+    /// UpdateOther proposals before path-decryption (see that function).
+    pub(crate) fn proposals_ref(&self) -> &[ProposalOrRefIn] {
+        &self.proposals
+    }
+
     pub(crate) fn unverified_credential(&self) -> Option<CredentialWithKey> {
         self.path.as_ref().map(|p| {
             let credential = p.leaf_node().credential().clone();
@@ -220,10 +227,18 @@ impl CommitIn {
         sender_context: SenderContext,
         protocol_version: ProtocolVersion,
     ) -> Result<Commit, ValidationError> {
+        // Thread the commit's `sender_context` down into inline proposal
+        // validation. Older proposal types ignore it; the DMLS-introduced
+        // `UpdateOtherProposal` validator needs it (specifically its
+        // `group_id`) to bind the LeafNode signature to the right tree
+        // position when an UpdateOther appears inline in a fork-merge
+        // commit.
         let proposals = self
             .proposals
             .into_iter()
-            .map(|p| p.validate(crypto, ciphersuite, protocol_version))
+            .map(|p| {
+                p.validate(crypto, ciphersuite, Some(sender_context.clone()), protocol_version)
+            })
             .collect::<Result<Vec<_>, _>>()?;
 
         let path = if let Some(path) = self.path {
