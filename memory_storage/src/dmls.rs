@@ -982,6 +982,70 @@ impl StorageProvider<CURRENT_VERSION> for DmlsMemoryStorage {
         self.part().delete_message_secrets(group_id)
     }
 
+    fn write_message_secrets_head<
+        GroupId: traits::GroupId<CURRENT_VERSION>,
+        MessageSecretsHeadRef: traits::MessageSecretsHeadRef<CURRENT_VERSION>,
+    >(
+        &self,
+        group_id: &GroupId,
+        head: &MessageSecretsHeadRef,
+    ) -> Result<(), Self::Error> {
+        self.part().write_message_secrets_head(group_id, head)
+    }
+
+    fn message_secrets_head<
+        GroupId: traits::GroupId<CURRENT_VERSION>,
+        MessageSecretsHead: traits::MessageSecretsHead<CURRENT_VERSION>,
+    >(
+        &self,
+        group_id: &GroupId,
+    ) -> Result<Option<MessageSecretsHead>, Self::Error> {
+        self.part().message_secrets_head(group_id)
+    }
+
+    fn delete_message_secrets_head<GroupId: traits::GroupId<CURRENT_VERSION>>(
+        &self,
+        group_id: &GroupId,
+    ) -> Result<(), Self::Error> {
+        self.part().delete_message_secrets_head(group_id)
+    }
+
+    fn write_past_epoch_tree<
+        GroupId: traits::GroupId<CURRENT_VERSION>,
+        EpochKey: traits::EpochKey<CURRENT_VERSION>,
+        PastEpochTree: traits::PastEpochTree<CURRENT_VERSION>,
+    >(
+        &self,
+        group_id: &GroupId,
+        epoch: &EpochKey,
+        tree: &PastEpochTree,
+    ) -> Result<(), Self::Error> {
+        self.part().write_past_epoch_tree(group_id, epoch, tree)
+    }
+
+    fn past_epoch_tree<
+        GroupId: traits::GroupId<CURRENT_VERSION>,
+        EpochKey: traits::EpochKey<CURRENT_VERSION>,
+        PastEpochTree: traits::PastEpochTree<CURRENT_VERSION>,
+    >(
+        &self,
+        group_id: &GroupId,
+        epoch: &EpochKey,
+    ) -> Result<Option<PastEpochTree>, Self::Error> {
+        self.part().past_epoch_tree(group_id, epoch)
+    }
+
+    fn delete_past_epoch_tree<
+        GroupId: traits::GroupId<CURRENT_VERSION>,
+        EpochKey: traits::EpochKey<CURRENT_VERSION>,
+    >(
+        &self,
+        group_id: &GroupId,
+        epoch: &EpochKey,
+    ) -> Result<(), Self::Error> {
+        self.part().delete_past_epoch_tree(group_id, epoch)
+    }
+
     fn delete_all_resumption_psk_secrets<GroupId: traits::GroupId<CURRENT_VERSION>>(
         &self,
         group_id: &GroupId,

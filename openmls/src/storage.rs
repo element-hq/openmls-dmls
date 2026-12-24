@@ -19,7 +19,10 @@ use crate::{
     treesync::{LeafNode, TreeSync},
 };
 use crate::{
-    group::{past_secrets::MessageSecretsStore, GroupEpoch},
+    group::{
+        past_secrets::{EpochTree, MessageSecretsHead, MessageSecretsHeadRef, MessageSecretsStore},
+        GroupEpoch,
+    },
     prelude::KeyPackageBundle,
     schedule::{
         psk::{store::ResumptionPskStore, PskBundle},
@@ -130,6 +133,13 @@ impl traits::GroupEpochSecrets<CURRENT_VERSION> for GroupEpochSecrets {}
 
 impl Entity<CURRENT_VERSION> for MessageSecretsStore {}
 impl traits::MessageSecrets<CURRENT_VERSION> for MessageSecretsStore {}
+
+impl Entity<CURRENT_VERSION> for MessageSecretsHead {}
+impl traits::MessageSecretsHead<CURRENT_VERSION> for MessageSecretsHead {}
+impl traits::MessageSecretsHeadRef<CURRENT_VERSION> for MessageSecretsHeadRef<'_> {}
+
+impl Entity<CURRENT_VERSION> for EpochTree {}
+impl traits::PastEpochTree<CURRENT_VERSION> for EpochTree {}
 
 impl Entity<CURRENT_VERSION> for ResumptionPskStore {}
 impl traits::ResumptionPskStore<CURRENT_VERSION> for ResumptionPskStore {}

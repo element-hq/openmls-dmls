@@ -33,6 +33,7 @@ mod encryption_key_pairs;
 mod epoch_key_pairs;
 mod group_data;
 mod key_packages;
+mod message_secrets;
 mod own_leaf_nodes;
 mod proposals;
 mod psks;

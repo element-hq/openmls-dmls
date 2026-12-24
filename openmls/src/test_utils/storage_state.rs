@@ -43,7 +43,8 @@ impl NonProposalGroupStorageState {
             .unwrap()
             .map(|hash: InterimTranscriptHash| hash.0);
 
-        let message_secrets = store.message_secrets(group_id).unwrap();
+        // Assembled from the head and the per-epoch trees.
+        let message_secrets = MessageSecretsStore::load(store, group_id).unwrap();
 
         let resumption_psk_secrets = store.resumption_psk_store(group_id).unwrap();
         let own_leaf_index = store.own_leaf_index(group_id).unwrap();

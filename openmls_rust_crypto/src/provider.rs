@@ -82,6 +82,16 @@ fn aead_mode(aead: HpkeAeadType) -> hpke_types::AeadAlgorithm {
 }
 
 impl OpenMlsCrypto for RustCrypto {
+    /// Wall-clock time in milliseconds since the Unix epoch, or `0` (no
+    /// clock) if the system time is before it. From `web_time`, which is
+    /// `std::time` natively and `Date.now()` on `wasm32-unknown-unknown`.
+    fn now_ms(&self) -> u64 {
+        web_time::SystemTime::now()
+            .duration_since(web_time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0)
+    }
+
     fn supports(&self, ciphersuite: Ciphersuite) -> Result<(), CryptoError> {
         match ciphersuite {
             Ciphersuite::MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519

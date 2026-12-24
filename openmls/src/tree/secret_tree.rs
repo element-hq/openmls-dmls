@@ -163,6 +163,42 @@ impl SecretTree {
         secret_tree
     }
 
+    /// Initialise every leaf's sender ratchets, then delete every node
+    /// secret that is left, the root (`encryption_secret`) included.
+    ///
+    /// The ratchets are then all the tree holds: what it takes to send, and
+    /// to receive from each leaf from the generation its ratchet has
+    /// reached.
+    ///
+    /// Idempotent: `initialize_sender_ratchets` derives nothing for a leaf
+    /// that has its ratchets.
+    pub(crate) fn compact_and_drop_root(
+        &mut self,
+        ciphersuite: Ciphersuite,
+        crypto: &impl OpenMlsCrypto,
+    ) -> Result<(), SecretTreeError> {
+        let leaf_count = self.size.leaf_count();
+        for i in 0..leaf_count {
+            let index = LeafNodeIndex::new(i);
+            self.initialize_sender_ratchets(ciphersuite, crypto, index)?;
+        }
+        // Nothing derives from the node secrets any more.
+        for node in self.leaf_nodes.iter_mut().chain(&mut self.parent_nodes) {
+            *node = None;
+        }
+        Ok(())
+    }
+
+    /// Whether [`Self::compact_and_drop_root`] has run: no node secret is
+    /// left to derive from.
+    #[cfg(any(feature = "test-utils", test))]
+    pub(crate) fn is_compacted(&self) -> bool {
+        self.leaf_nodes
+            .iter()
+            .chain(&self.parent_nodes)
+            .all(Option::is_none)
+    }
+
     /// Get current generation for a specific SenderRatchet
     #[cfg(test)]
     pub(crate) fn generation(&self, index: LeafNodeIndex, secret_type: SecretType) -> u32 {
@@ -292,6 +328,25 @@ impl SecretTree {
 
         // Delete leaf node
         self.set_node(index.into(), None)
+    }
+
+    /// Prune every sender's cached decryption secrets by age; see
+    /// [`DecryptionRatchet::prune_past_secrets`].
+    pub(crate) fn prune_past_secrets(
+        &mut self,
+        configuration: &SenderRatchetConfiguration,
+        now_ms: u64,
+    ) {
+        for ratchet in self
+            .handshake_sender_ratchets
+            .iter_mut()
+            .chain(self.application_sender_ratchets.iter_mut())
+            .flatten()
+        {
+            if let SenderRatchet::DecryptionRatchet(ratchet) = ratchet {
+                ratchet.prune_past_secrets(configuration, now_ms);
+            }
+        }
     }
 
     /// Return RatchetSecrets for a given index and generation. This should be

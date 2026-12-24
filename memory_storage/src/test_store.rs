@@ -332,6 +332,70 @@ impl StorageProvider<V_TEST> for MemoryStorage {
         todo!()
     }
 
+    fn write_message_secrets_head<
+        GroupId: traits::GroupId<V_TEST>,
+        MessageSecretsHeadRef: traits::MessageSecretsHeadRef<V_TEST>,
+    >(
+        &self,
+        _group_id: &GroupId,
+        _head: &MessageSecretsHeadRef,
+    ) -> Result<(), Self::Error> {
+        todo!()
+    }
+
+    fn message_secrets_head<
+        GroupId: traits::GroupId<V_TEST>,
+        MessageSecretsHead: traits::MessageSecretsHead<V_TEST>,
+    >(
+        &self,
+        _group_id: &GroupId,
+    ) -> Result<Option<MessageSecretsHead>, Self::Error> {
+        todo!()
+    }
+
+    fn delete_message_secrets_head<GroupId: traits::GroupId<V_TEST>>(
+        &self,
+        _group_id: &GroupId,
+    ) -> Result<(), Self::Error> {
+        todo!()
+    }
+
+    fn write_past_epoch_tree<
+        GroupId: traits::GroupId<V_TEST>,
+        EpochKey: traits::EpochKey<V_TEST>,
+        PastEpochTree: traits::PastEpochTree<V_TEST>,
+    >(
+        &self,
+        _group_id: &GroupId,
+        _epoch: &EpochKey,
+        _tree: &PastEpochTree,
+    ) -> Result<(), Self::Error> {
+        todo!()
+    }
+
+    fn past_epoch_tree<
+        GroupId: traits::GroupId<V_TEST>,
+        EpochKey: traits::EpochKey<V_TEST>,
+        PastEpochTree: traits::PastEpochTree<V_TEST>,
+    >(
+        &self,
+        _group_id: &GroupId,
+        _epoch: &EpochKey,
+    ) -> Result<Option<PastEpochTree>, Self::Error> {
+        todo!()
+    }
+
+    fn delete_past_epoch_tree<
+        GroupId: traits::GroupId<V_TEST>,
+        EpochKey: traits::EpochKey<V_TEST>,
+    >(
+        &self,
+        _group_id: &GroupId,
+        _epoch: &EpochKey,
+    ) -> Result<(), Self::Error> {
+        todo!()
+    }
+
     fn resumption_psk_store<
         GroupId: traits::GroupId<V_TEST>,
         ResumptionPskStore: traits::ResumptionPskStore<V_TEST>,

@@ -10,6 +10,20 @@ use crate::types::{
 };
 
 pub trait OpenMlsCrypto: Send + Sync {
+    /// Wall-clock time in milliseconds since the Unix epoch, or `0` if the
+    /// provider has no clock (the default).
+    ///
+    /// The sender ratchet uses it to age out the decryption secrets it
+    /// caches (see `SenderRatchetConfiguration::past_secret_ttl_ms` in
+    /// `openmls`). Without a clock it deletes each secret when it is used,
+    /// as RFC 9420 has it, whatever TTL is configured.
+    ///
+    /// The clock need not be monotonic: a backwards jump only delays
+    /// pruning.
+    fn now_ms(&self) -> u64 {
+        0
+    }
+
     /// Check whether the [`Ciphersuite`] is supported by the backend or not.
     ///
     /// Returns a [`CryptoError::UnsupportedCiphersuite`] if the ciphersuite is not supported.

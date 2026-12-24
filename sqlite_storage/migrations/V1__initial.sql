@@ -70,3 +70,20 @@ CREATE TABLE IF NOT EXISTS openmls_signature_keys (
     public_key BLOB PRIMARY KEY,
     signature_key BLOB NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS openmls_message_secrets_head (
+    provider_version INTEGER NOT NULL,
+    group_id BLOB NOT NULL,
+    dmls_epoch_id BLOB NOT NULL,
+    head BLOB NOT NULL,
+    PRIMARY KEY (group_id, dmls_epoch_id)
+);
+
+CREATE TABLE IF NOT EXISTS openmls_past_epoch_trees (
+    provider_version INTEGER NOT NULL,
+    group_id BLOB NOT NULL,
+    dmls_epoch_id BLOB NOT NULL,
+    epoch_id BLOB NOT NULL,
+    tree BLOB NOT NULL,
+    PRIMARY KEY (group_id, epoch_id, dmls_epoch_id)
+);

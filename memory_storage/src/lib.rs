@@ -310,6 +310,8 @@ const OWN_LEAF_NODE_INDEX_LABEL: &[u8] = b"OwnLeafNodeIndex";
 const EPOCH_SECRETS_LABEL: &[u8] = b"EpochSecrets";
 const RESUMPTION_PSK_STORE_LABEL: &[u8] = b"ResumptionPsk";
 const MESSAGE_SECRETS_LABEL: &[u8] = b"MessageSecrets";
+const MESSAGE_SECRETS_HEAD_LABEL: &[u8] = b"MessageSecretsHead";
+const PAST_EPOCH_TREE_LABEL: &[u8] = b"PastEpochTree";
 
 impl StorageProvider<CURRENT_VERSION> for MemoryStorage {
     type Error = MemoryStorageError;
@@ -719,6 +721,77 @@ impl StorageProvider<CURRENT_VERSION> for MemoryStorage {
         self.delete::<CURRENT_VERSION>(MESSAGE_SECRETS_LABEL, &serde_json::to_vec(group_id)?)
     }
 
+    fn write_message_secrets_head<
+        GroupId: traits::GroupId<CURRENT_VERSION>,
+        MessageSecretsHeadRef: traits::MessageSecretsHeadRef<CURRENT_VERSION>,
+    >(
+        &self,
+        group_id: &GroupId,
+        head: &MessageSecretsHeadRef,
+    ) -> Result<(), Self::Error> {
+        self.write::<CURRENT_VERSION>(
+            MESSAGE_SECRETS_HEAD_LABEL,
+            &serde_json::to_vec(group_id)?,
+            serde_json::to_vec(head)?,
+        )
+    }
+
+    fn message_secrets_head<
+        GroupId: traits::GroupId<CURRENT_VERSION>,
+        MessageSecretsHead: traits::MessageSecretsHead<CURRENT_VERSION>,
+    >(
+        &self,
+        group_id: &GroupId,
+    ) -> Result<Option<MessageSecretsHead>, Self::Error> {
+        self.read(MESSAGE_SECRETS_HEAD_LABEL, &serde_json::to_vec(group_id)?)
+    }
+
+    fn delete_message_secrets_head<GroupId: traits::GroupId<CURRENT_VERSION>>(
+        &self,
+        group_id: &GroupId,
+    ) -> Result<(), Self::Error> {
+        self.delete::<CURRENT_VERSION>(MESSAGE_SECRETS_HEAD_LABEL, &serde_json::to_vec(group_id)?)
+    }
+
+    fn write_past_epoch_tree<
+        GroupId: traits::GroupId<CURRENT_VERSION>,
+        EpochKey: traits::EpochKey<CURRENT_VERSION>,
+        PastEpochTree: traits::PastEpochTree<CURRENT_VERSION>,
+    >(
+        &self,
+        group_id: &GroupId,
+        epoch: &EpochKey,
+        tree: &PastEpochTree,
+    ) -> Result<(), Self::Error> {
+        let key = epoch_tree_key(group_id, epoch)?;
+        self.write::<CURRENT_VERSION>(PAST_EPOCH_TREE_LABEL, &key, serde_json::to_vec(tree)?)
+    }
+
+    fn past_epoch_tree<
+        GroupId: traits::GroupId<CURRENT_VERSION>,
+        EpochKey: traits::EpochKey<CURRENT_VERSION>,
+        PastEpochTree: traits::PastEpochTree<CURRENT_VERSION>,
+    >(
+        &self,
+        group_id: &GroupId,
+        epoch: &EpochKey,
+    ) -> Result<Option<PastEpochTree>, Self::Error> {
+        let key = epoch_tree_key(group_id, epoch)?;
+        self.read(PAST_EPOCH_TREE_LABEL, &key)
+    }
+
+    fn delete_past_epoch_tree<
+        GroupId: traits::GroupId<CURRENT_VERSION>,
+        EpochKey: traits::EpochKey<CURRENT_VERSION>,
+    >(
+        &self,
+        group_id: &GroupId,
+        epoch: &EpochKey,
+    ) -> Result<(), Self::Error> {
+        let key = epoch_tree_key(group_id, epoch)?;
+        self.delete::<CURRENT_VERSION>(PAST_EPOCH_TREE_LABEL, &key)
+    }
+
     fn resumption_psk_store<
         GroupId: traits::GroupId<CURRENT_VERSION>,
         ResumptionPskStore: traits::ResumptionPskStore<CURRENT_VERSION>,
@@ -1045,4 +1118,15 @@ impl From<serde_json::Error> for MemoryStorageError {
     fn from(_: serde_json::Error) -> Self {
         Self::SerializationError
     }
+}
+
+/// Composite `(group_id, epoch)` key for per-epoch message-secret trees.
+fn epoch_tree_key<GroupId: serde::Serialize, EpochKey: serde::Serialize>(
+    group_id: &GroupId,
+    epoch: &EpochKey,
+) -> Result<Vec<u8>, serde_json::Error> {
+    let mut key = serde_json::to_vec(group_id)?;
+    key.extend_from_slice(b"@");
+    key.extend_from_slice(&serde_json::to_vec(epoch)?);
+    Ok(key)
 }

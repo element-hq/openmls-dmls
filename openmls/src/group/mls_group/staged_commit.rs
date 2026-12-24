@@ -412,16 +412,18 @@ impl MlsGroup {
                 }
 
                 // Store the updated group state
-                let group_id = self.group_id();
+                let group_id = self.group_id().clone();
 
                 self.public_group
                     .store(storage)
                     .map_err(MergeCommitError::StorageError)?;
                 storage
-                    .write_group_epoch_secrets(group_id, &self.group_epoch_secrets)
+                    .write_group_epoch_secrets(&group_id, &self.group_epoch_secrets)
                     .map_err(MergeCommitError::StorageError)?;
-                storage
-                    .write_message_secrets(group_id, &self.message_secrets_store)
+                // The merge added one past epoch (and may have evicted
+                // one): this writes the head and that change only.
+                self.message_secrets_store
+                    .persist(storage, &group_id)
                     .map_err(MergeCommitError::StorageError)?;
 
                 // Store the relevant keys under the new epoch
@@ -450,7 +452,7 @@ impl MlsGroup {
 
                 // Empty the proposal store
                 storage
-                    .clear_proposal_queue::<GroupId, ProposalRef>(group_id)
+                    .clear_proposal_queue::<GroupId, ProposalRef>(&group_id)
                     .map_err(MergeCommitError::StorageError)?;
                 self.proposal_store_mut().empty();
 

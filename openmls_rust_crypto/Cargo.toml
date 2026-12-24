@@ -31,6 +31,9 @@ hpke-rs-rust-crypto = { version = "0.3.0-alpha.2" }
 tls_codec = { workspace = true }
 thiserror = "2.0"
 serde = { version = "^1.0", features = ["derive"] }
+# `std::time::SystemTime` that also works on `wasm32-unknown-unknown` (where
+# the std one panics), for `OpenMlsCrypto::now_ms()`.
+web-time = "1"
 
 [features]
 test-utils = ["openmls_memory_storage/test-utils"]

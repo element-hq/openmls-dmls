@@ -801,6 +801,90 @@ impl<C: Codec, ConnectionRef: Borrow<Connection>> StorageProvider<STORAGE_PROVID
         )
     }
 
+    fn write_message_secrets_head<
+        GroupId: openmls_traits::storage::traits::GroupId<STORAGE_PROVIDER_VERSION>,
+        MessageSecretsHeadRef: openmls_traits::storage::traits::MessageSecretsHeadRef<STORAGE_PROVIDER_VERSION>,
+    >(
+        &self,
+        group_id: &GroupId,
+        head: &MessageSecretsHeadRef,
+    ) -> Result<(), Self::Error> {
+        let connection_guard = self.connection.lock().unwrap();
+        let connection = connection_guard.deref().borrow();
+        crate::message_secrets::store_head::<C, _, _>(&connection, group_id, head, &self.epoch)
+    }
+
+    fn message_secrets_head<
+        GroupId: openmls_traits::storage::traits::GroupId<STORAGE_PROVIDER_VERSION>,
+        MessageSecretsHead: openmls_traits::storage::traits::MessageSecretsHead<STORAGE_PROVIDER_VERSION>,
+    >(
+        &self,
+        group_id: &GroupId,
+    ) -> Result<Option<MessageSecretsHead>, Self::Error> {
+        let connection_guard = self.connection.lock().unwrap();
+        let connection = connection_guard.deref().borrow();
+        crate::message_secrets::load_head::<C, _, _>(&connection, group_id, &self.epoch)
+    }
+
+    fn delete_message_secrets_head<
+        GroupId: openmls_traits::storage::traits::GroupId<STORAGE_PROVIDER_VERSION>,
+    >(
+        &self,
+        group_id: &GroupId,
+    ) -> Result<(), Self::Error> {
+        let connection_guard = self.connection.lock().unwrap();
+        let connection = connection_guard.deref().borrow();
+        crate::message_secrets::delete_head::<C, _>(&connection, group_id, &self.epoch)
+    }
+
+    fn write_past_epoch_tree<
+        GroupId: openmls_traits::storage::traits::GroupId<STORAGE_PROVIDER_VERSION>,
+        EpochKey: openmls_traits::storage::traits::EpochKey<STORAGE_PROVIDER_VERSION>,
+        PastEpochTree: openmls_traits::storage::traits::PastEpochTree<STORAGE_PROVIDER_VERSION>,
+    >(
+        &self,
+        group_id: &GroupId,
+        epoch: &EpochKey,
+        tree: &PastEpochTree,
+    ) -> Result<(), Self::Error> {
+        let connection_guard = self.connection.lock().unwrap();
+        let connection = connection_guard.deref().borrow();
+        crate::message_secrets::store_tree::<C, _, _, _>(
+            &connection,
+            group_id,
+            epoch,
+            tree,
+            &self.epoch,
+        )
+    }
+
+    fn past_epoch_tree<
+        GroupId: openmls_traits::storage::traits::GroupId<STORAGE_PROVIDER_VERSION>,
+        EpochKey: openmls_traits::storage::traits::EpochKey<STORAGE_PROVIDER_VERSION>,
+        PastEpochTree: openmls_traits::storage::traits::PastEpochTree<STORAGE_PROVIDER_VERSION>,
+    >(
+        &self,
+        group_id: &GroupId,
+        epoch: &EpochKey,
+    ) -> Result<Option<PastEpochTree>, Self::Error> {
+        let connection_guard = self.connection.lock().unwrap();
+        let connection = connection_guard.deref().borrow();
+        crate::message_secrets::load_tree::<C, _, _, _>(&connection, group_id, epoch, &self.epoch)
+    }
+
+    fn delete_past_epoch_tree<
+        GroupId: openmls_traits::storage::traits::GroupId<STORAGE_PROVIDER_VERSION>,
+        EpochKey: openmls_traits::storage::traits::EpochKey<STORAGE_PROVIDER_VERSION>,
+    >(
+        &self,
+        group_id: &GroupId,
+        epoch: &EpochKey,
+    ) -> Result<(), Self::Error> {
+        let connection_guard = self.connection.lock().unwrap();
+        let connection = connection_guard.deref().borrow();
+        crate::message_secrets::delete_tree::<C, _, _>(&connection, group_id, epoch, &self.epoch)
+    }
+
     fn delete_all_resumption_psk_secrets<
         GroupId: openmls_traits::storage::traits::GroupId<STORAGE_PROVIDER_VERSION>,
     >(

@@ -17,6 +17,7 @@ impl<C: Codec, ConnectionRef: Borrow<Connection>> DmlsStorageProvider<STORAGE_PR
         let connection = connection_guard.deref().borrow();
         clone_encryption_key_pairs(connection, self.epoch(), destination_epoch)?;
         clone_group_data(connection, self.epoch(), destination_epoch)?;
+        clone_message_secrets(connection, self.epoch(), destination_epoch)?;
         clone_epoch_key_pairs(connection, self.epoch(), destination_epoch)?;
         clone_own_leaf_nodes(connection, self.epoch(), destination_epoch)?;
         clone_proposals(connection, self.epoch(), destination_epoch)?;
@@ -31,6 +32,7 @@ impl<C: Codec, ConnectionRef: Borrow<Connection>> DmlsStorageProvider<STORAGE_PR
 
         delete_encryption_key_pairs(connection, epoch_id)?;
         delete_group_data(connection, epoch_id)?;
+        delete_message_secrets(connection, epoch_id)?;
         delete_epoch_key_pairs(connection, epoch_id)?;
         delete_own_leaf_nodes(connection, epoch_id)?;
         delete_proposals(connection, epoch_id)?;
@@ -142,6 +144,40 @@ fn clone_group_data(
 fn delete_group_data(connection: &Connection, epoch_id: &[u8]) -> Result<(), rusqlite::Error> {
     connection.execute(
         "DELETE FROM openmls_group_data WHERE dmls_epoch_id = ?1",
+        params![epoch_id],
+    )?;
+    Ok(())
+}
+
+fn clone_message_secrets(
+    connection: &Connection,
+    origin_epoch_id: &[u8],
+    destination_epoch_id: &[u8],
+) -> Result<(), rusqlite::Error> {
+    connection.execute(
+        "INSERT INTO openmls_message_secrets_head (group_id, dmls_epoch_id, head, provider_version)
+        SELECT group_id, ?1, head, provider_version
+        FROM openmls_message_secrets_head
+        WHERE dmls_epoch_id = ?2",
+        params![destination_epoch_id, origin_epoch_id],
+    )?;
+    connection.execute(
+        "INSERT INTO openmls_past_epoch_trees (group_id, dmls_epoch_id, epoch_id, tree, provider_version)
+        SELECT group_id, ?1, epoch_id, tree, provider_version
+        FROM openmls_past_epoch_trees
+        WHERE dmls_epoch_id = ?2",
+        params![destination_epoch_id, origin_epoch_id],
+    )?;
+    Ok(())
+}
+
+fn delete_message_secrets(connection: &Connection, epoch_id: &[u8]) -> Result<(), rusqlite::Error> {
+    connection.execute(
+        "DELETE FROM openmls_message_secrets_head WHERE dmls_epoch_id = ?1",
+        params![epoch_id],
+    )?;
+    connection.execute(
+        "DELETE FROM openmls_past_epoch_trees WHERE dmls_epoch_id = ?1",
         params![epoch_id],
     )?;
     Ok(())

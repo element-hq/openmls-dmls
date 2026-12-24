@@ -131,6 +131,34 @@ pub trait StorageProvider<const VERSION: u16> {
         message_secrets: &MessageSecrets,
     ) -> Result<(), Self::Error>;
 
+    /// Writes the message-secrets head for the group with the given id:
+    /// the current epoch's secrets and the ordered list of the past epochs
+    /// whose secret trees are stored one by one with
+    /// [`StorageProvider::write_past_epoch_tree`]. Split this way, the write
+    /// after each message (the current ratchet advanced) does not serialise
+    /// every retained past epoch again.
+    fn write_message_secrets_head<
+        GroupId: traits::GroupId<VERSION>,
+        MessageSecretsHeadRef: traits::MessageSecretsHeadRef<VERSION>,
+    >(
+        &self,
+        group_id: &GroupId,
+        head: &MessageSecretsHeadRef,
+    ) -> Result<(), Self::Error>;
+
+    /// Writes one past epoch's secret tree for the group with the given id.
+    /// Counterpart of [`StorageProvider::write_message_secrets_head`].
+    fn write_past_epoch_tree<
+        GroupId: traits::GroupId<VERSION>,
+        EpochKey: traits::EpochKey<VERSION>,
+        PastEpochTree: traits::PastEpochTree<VERSION>,
+    >(
+        &self,
+        group_id: &GroupId,
+        epoch: &EpochKey,
+        tree: &PastEpochTree,
+    ) -> Result<(), Self::Error>;
+
     /// Writes the ResumptionPskStore for the group with the given id.
     fn write_resumption_psk_store<
         GroupId: traits::GroupId<VERSION>,
@@ -326,6 +354,29 @@ pub trait StorageProvider<const VERSION: u16> {
         group_id: &GroupId,
     ) -> Result<Option<MessageSecrets>, Self::Error>;
 
+    /// Returns the message-secrets head for the group with the given id,
+    /// or `None` if the group's secrets are stored as a single value (see
+    /// [`StorageProvider::message_secrets`]) or not at all.
+    fn message_secrets_head<
+        GroupId: traits::GroupId<VERSION>,
+        MessageSecretsHead: traits::MessageSecretsHead<VERSION>,
+    >(
+        &self,
+        group_id: &GroupId,
+    ) -> Result<Option<MessageSecretsHead>, Self::Error>;
+
+    /// Returns one past epoch's secret tree for the group with the given
+    /// id, or `None` if it isn't stored.
+    fn past_epoch_tree<
+        GroupId: traits::GroupId<VERSION>,
+        EpochKey: traits::EpochKey<VERSION>,
+        PastEpochTree: traits::PastEpochTree<VERSION>,
+    >(
+        &self,
+        group_id: &GroupId,
+        epoch: &EpochKey,
+    ) -> Result<Option<PastEpochTree>, Self::Error>;
+
     /// Returns the ResumptionPskStore for the group with the given id.
     ///
     /// Returning `None` here is considered an error because the store is needed
@@ -475,6 +526,22 @@ pub trait StorageProvider<const VERSION: u16> {
         group_id: &GroupId,
     ) -> Result<(), Self::Error>;
 
+    /// Deletes the message-secrets head for the group with the given id.
+    fn delete_message_secrets_head<GroupId: traits::GroupId<VERSION>>(
+        &self,
+        group_id: &GroupId,
+    ) -> Result<(), Self::Error>;
+
+    /// Deletes one past epoch's secret tree for the group with the given id.
+    fn delete_past_epoch_tree<
+        GroupId: traits::GroupId<VERSION>,
+        EpochKey: traits::EpochKey<VERSION>,
+    >(
+        &self,
+        group_id: &GroupId,
+        epoch: &EpochKey,
+    ) -> Result<(), Self::Error>;
+
     /// Deletes the ResumptionPskStore for the group with the given id.
     fn delete_all_resumption_psk_secrets<GroupId: traits::GroupId<VERSION>>(
         &self,
@@ -601,6 +668,12 @@ pub mod traits {
     pub trait GroupEpochSecrets<const VERSION: u16>: Entity<VERSION> {}
     pub trait LeafNodeIndex<const VERSION: u16>: Entity<VERSION> {}
     pub trait MessageSecrets<const VERSION: u16>: Entity<VERSION> {}
+    pub trait MessageSecretsHead<const VERSION: u16>: Entity<VERSION> {}
+    /// Write-side counterpart of [`MessageSecretsHead`]: `Serialize` only,
+    /// so that the head can borrow the current epoch's secrets and no write
+    /// has to clone them.
+    pub trait MessageSecretsHeadRef<const VERSION: u16>: serde::Serialize {}
+    pub trait PastEpochTree<const VERSION: u16>: Entity<VERSION> {}
     pub trait ResumptionPskStore<const VERSION: u16>: Entity<VERSION> {}
     pub trait KeyPackage<const VERSION: u16>: Entity<VERSION> {}
     pub trait MlsGroupJoinConfig<const VERSION: u16>: Entity<VERSION> {}
