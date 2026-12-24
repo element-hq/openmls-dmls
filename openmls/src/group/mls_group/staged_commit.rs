@@ -18,7 +18,7 @@ use super::{
 use crate::storage::StorageProvider;
 use crate::{
     ciphersuite::{hash_ref::ProposalRef, Secret},
-    framing::mls_auth_content::AuthenticatedContent,
+    framing::{mls_auth_content::AuthenticatedContent, mls_content::FramedContentBody},
     group::public_group::{
         diff::{apply_proposals::ApplyProposalsValues, StagedPublicGroupDiff},
         staged_commit::PublicStagedCommitState,
@@ -169,10 +169,24 @@ impl MlsGroup {
         leaf_node_keypairs: Vec<EncryptionKeyPair>,
         provider: &impl OpenMlsProvider,
     ) -> Result<StagedCommit, StageCommitError> {
-        // Check that the sender is another member of the group
+        // A commit from our own leaf is ours, unless sibling devices share
+        // the leaf and we hold the new leaf key one of them made it with.
+        let mut sibling_leaf_keypair = None;
         if let Sender::Member(member) = mls_content.sender() {
             if member == &self.own_leaf_index() {
-                return Err(StageCommitError::OwnCommit);
+                sibling_leaf_keypair = self
+                    .configuration()
+                    .sibling_slot()
+                    .and(match mls_content.content() {
+                        FramedContentBody::Commit(commit) => commit.path.as_ref(),
+                        _ => None,
+                    })
+                    .and_then(|path| {
+                        EncryptionKeyPair::read(provider, path.leaf_node().encryption_key())
+                    });
+                if sibling_leaf_keypair.is_none() {
+                    return Err(StageCommitError::OwnCommit);
+                }
             }
         }
 
@@ -228,14 +242,26 @@ impl MlsGroup {
 
                 // ValSem203: Path secrets must decrypt correctly
                 // ValSem204: Public keys from Path must be verified and match the private keys from the direct path
-                let (new_keypairs, commit_secret) = diff.decrypt_path(
-                    provider.crypto(),
-                    &decryption_keypairs,
-                    self.own_leaf_index(),
-                    sender_index,
-                    path.nodes(),
-                    &apply_proposals_values.exclusion_list(),
-                )?;
+                let (new_keypairs, commit_secret) = match &sibling_leaf_keypair {
+                    Some(leaf_keypair) => diff.derive_sibling_path(
+                        provider.crypto(),
+                        self.own_leaf_index(),
+                        leaf_keypair,
+                        path.nodes(),
+                    )?,
+                    None => diff.decrypt_path(
+                        provider.crypto(),
+                        &decryption_keypairs,
+                        self.own_leaf_index(),
+                        sender_index,
+                        path.nodes(),
+                        &apply_proposals_values.exclusion_list(),
+                    )?,
+                };
+                let leaf_node_keypairs: Vec<_> = leaf_node_keypairs
+                    .into_iter()
+                    .chain(sibling_leaf_keypair)
+                    .collect();
 
                 // Check if one of our update proposals was applied. If so, we
                 // need to store that keypair separately, because after merging

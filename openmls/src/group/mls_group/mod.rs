@@ -656,6 +656,7 @@ impl MlsGroup {
         provider: &Provider,
     ) -> Result<PrivateMessage, MessageEncryptionError<Provider::StorageError>> {
         let padding_size = self.configuration().padding_size();
+        let slot = self.configuration().sibling_slot().unwrap_or(0);
         let msg = PrivateMessage::try_from_authenticated_content(
             provider.crypto(),
             provider.rand(),
@@ -663,6 +664,7 @@ impl MlsGroup {
             self.ciphersuite(),
             self.message_secrets_store.message_secrets_mut(),
             padding_size,
+            slot,
         )?;
 
         // Only the current epoch's ratchet advanced: this writes the head,

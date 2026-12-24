@@ -46,7 +46,6 @@ use crate::{
         },
         MlsBinaryTreeDiff, StagedMlsBinaryTreeDiff,
     },
-    ciphersuite::Secret,
     error::LibraryError,
     messages::PathSecret,
     treesync::RatchetTree,
@@ -269,15 +268,11 @@ impl TreeSyncDiff<'_> {
     /// Returns an error if the leaf is not in the tree
     fn derive_path(
         &self,
-        rand: &impl OpenMlsRand,
         crypto: &impl OpenMlsCrypto,
         ciphersuite: Ciphersuite,
         leaf_index: LeafNodeIndex,
+        path_secret: PathSecret,
     ) -> Result<PathDerivationResult, LibraryError> {
-        let path_secret = PathSecret::from(
-            Secret::random(ciphersuite, rand).map_err(LibraryError::unexpected_crypto_error)?,
-        );
-
         let path_indices = self.filtered_direct_path(leaf_index);
 
         ParentNode::derive_path(crypto, ciphersuite, path_secret, path_indices)
@@ -313,21 +308,31 @@ impl TreeSyncDiff<'_> {
             self.add_leaf(leaf_node)?;
         }
 
+        // The path secret is derived from the new leaf's private key, so
+        // that a sibling device holding that key (one of several sharing
+        // this leaf) can follow the commit: see `derive_sibling_path`.
+        //
+        // Known limitation: the path secret, and with it the commit secret,
+        // stays derivable for as long as the leaf's private key is kept,
+        // where RFC 9420 has the committer sample and then delete it.
+        // Deriving both from a seed that is deleted, and that siblings get
+        // sealed in the leaf node, would restore that.
+        let leaf_keypair = EncryptionKeyPair::random(rand, crypto, ciphersuite)?;
+        let path_secret = leaf_keypair.sibling_path_secret(crypto, ciphersuite)?;
+
         // We calculate the parent hash so that we can use it for a fresh leaf
         let (path, update_path_nodes, parent_keypairs, commit_secret) =
-            self.derive_path(rand, crypto, ciphersuite, leaf_index)?;
+            self.derive_path(crypto, ciphersuite, leaf_index, path_secret)?;
         let parent_hash = self.process_update_path(crypto, ciphersuite, leaf_index, path)?;
 
         // We generate the new leaf with all parameters
         let (leaf_node, node_keypair) = LeafNode::new_with_parent_hash(
-            rand,
-            crypto,
-            ciphersuite,
             &parent_hash,
             leaf_node_params,
             group_id,
             leaf_index,
             signer,
+            leaf_keypair,
         )?;
 
         // We insert the fresh leaf into the tree.
@@ -338,6 +343,35 @@ impl TreeSyncDiff<'_> {
         keypairs.extend(parent_keypairs);
 
         Ok((update_path_nodes, keypairs, commit_secret))
+    }
+
+    /// Follow a commit made from our own leaf by a sibling device: derive
+    /// the path it made from the new leaf's private key, as it did, in
+    /// place of decrypting a path secret (the committer encrypts none to its
+    /// own leaf). Call after [`Self::apply_received_update_path`].
+    ///
+    /// Returns the path's key pairs and the commit secret, or an error if
+    /// the derived public keys are not the ones in the commit.
+    pub(crate) fn derive_sibling_path(
+        &self,
+        crypto: &impl OpenMlsCrypto,
+        ciphersuite: Ciphersuite,
+        leaf_index: LeafNodeIndex,
+        leaf_keypair: &EncryptionKeyPair,
+        update_path: &[super::treekem::UpdatePathNode],
+    ) -> Result<(Vec<EncryptionKeyPair>, BaseCommitSecret), ApplyUpdatePathError> {
+        let path_secret = leaf_keypair.sibling_path_secret(crypto, ciphersuite)?;
+        let (_, _, keypairs, commit_secret) =
+            self.derive_path(crypto, ciphersuite, leaf_index, path_secret)?;
+        let same = keypairs.len() == update_path.len()
+            && keypairs
+                .iter()
+                .zip(update_path)
+                .all(|(ours, theirs)| ours.public_key() == &theirs.public_key);
+        if !same {
+            return Err(ApplyUpdatePathError::PathMismatch);
+        }
+        Ok((keypairs, commit_secret))
     }
 
     /// Set the given path as the direct path of the `sender_leaf_index` and

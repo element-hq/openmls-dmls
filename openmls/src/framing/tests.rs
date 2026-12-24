@@ -275,6 +275,7 @@ fn wire_format_checks() {
             ciphersuite,
             &mut message_secrets,
             0,
+            0,
         )
         .expect_err("Could encrypt despite wrong wire format."),
         MessageEncryptionError::WrongWireFormat

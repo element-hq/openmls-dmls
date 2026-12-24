@@ -122,6 +122,48 @@ pub(crate) struct SecretTree {
     handshake_sender_ratchets: Vec<Option<SenderRatchet>>,
     application_sender_ratchets: Vec<Option<SenderRatchet>>,
     size: TreeSize,
+    /// Per leaf, the secret the ratchets of slots 1 and up derive from.
+    //
+    // Known limitation: kept for the whole epoch, for every leaf, so that a
+    // slot's ratchet can be derived whenever the slot is first heard from.
+    // Whoever holds this state can therefore derive those ratchets from
+    // their first generation, `compact_and_drop_root` or not. A small
+    // puncturable tree per leaf, kept only for the leaves that declare
+    // siblings, would bound this.
+    #[serde(default)]
+    slot_roots: Vec<Option<Secret>>,
+    /// The ratchets of slots 1 and up, by [`slot_key`].
+    #[serde(default)]
+    slot_ratchets: std::collections::BTreeMap<u64, SenderRatchet>,
+}
+
+/// How many devices can share a leaf. Each sends from its own slot: a
+/// ratchet of its own under the leaf's, so siblings never draw the same
+/// key. Slot 0 is the leaf's ordinary ratchet, so a leaf with one device
+/// is unchanged on the wire.
+pub const SLOTS: u8 = 16;
+/// The slot of a device that holds a shared leaf's state and has not been
+/// given a slot yet: it reads everything sent from the leaf and cannot send.
+pub const LISTEN: u8 = u8::MAX;
+const SLOT_SHIFT: u32 = 28;
+
+/// The generation a message carries: its slot in the top bits, above its
+/// generation in the slot's ratchet.
+fn wire_generation(slot: u8, generation: u32) -> Result<u32, SecretTreeError> {
+    if generation >> SLOT_SHIFT != 0 {
+        return Err(SecretTreeError::RatchetTooLong);
+    }
+    Ok((slot as u32) << SLOT_SHIFT | generation)
+}
+
+/// The slot a wire generation names.
+pub(crate) fn slot_of(generation: u32) -> u8 {
+    (generation >> SLOT_SHIFT) as u8
+}
+
+fn slot_key(index: LeafNodeIndex, secret_type: SecretType, slot: u8) -> u64 {
+    let ty = matches!(secret_type, SecretType::ApplicationSecret) as u64;
+    (index.u32() as u64) << 8 | (slot as u64) << 1 | ty
 }
 
 impl SecretTree {
@@ -148,6 +190,8 @@ impl SecretTree {
             handshake_sender_ratchets,
             application_sender_ratchets,
             size,
+            slot_roots: std::iter::repeat_with(|| None).take(leaf_count).collect(),
+            slot_ratchets: Default::default(),
         };
 
         // Set the encryption secret in the root node. We ignore the Result
@@ -296,6 +340,17 @@ impl SecretTree {
             "application ratchet secret {application_ratchet_secret:x?}"
         );
 
+        let slot_root = node_secret.kdf_expand_label(
+            crypto,
+            ciphersuite,
+            "slots",
+            b"",
+            ciphersuite.hash_length(),
+        )?;
+        if let Some(root) = self.slot_roots.get_mut(index.usize()) {
+            *root = Some(slot_root);
+        }
+
         // Initialize SenderRatchets, we differentiate between the own SenderRatchets
         // and the SenderRatchets of other members
         let (handshake_sender_ratchet, application_sender_ratchet) = if index == self.own_index {
@@ -342,6 +397,7 @@ impl SecretTree {
             .iter_mut()
             .chain(self.application_sender_ratchets.iter_mut())
             .flatten()
+            .chain(self.slot_ratchets.values_mut())
         {
             if let SenderRatchet::DecryptionRatchet(ratchet) = ratchet {
                 ratchet.prune_past_secrets(configuration, now_ms);
@@ -377,7 +433,18 @@ impl SecretTree {
             log::trace!("   initialize sender ratchets");
             self.initialize_sender_ratchets(ciphersuite, crypto, index)?;
         }
-        match self.ratchet_mut(index, secret_type)? {
+        let slot = slot_of(generation);
+        let generation = generation & ((1 << SLOT_SHIFT) - 1);
+        let ratchet = if slot == 0 {
+            self.ratchet_mut(index, secret_type)?
+        } else {
+            self.slot_ratchet(ciphersuite, crypto, index, secret_type, slot, false)?
+        };
+        // A ratchet of our own leaf that is not our slot's (the caller
+        // checked): a sibling sends from it, and our state has it as a
+        // sending ratchet if it is the leaf's own or came from that sibling.
+        ratchet.receive();
+        match ratchet {
             SenderRatchet::EncryptionRatchet(_) => {
                 log::error!("This is the wrong ratchet type.");
                 Err(SecretTreeError::RatchetTypeError)
@@ -389,6 +456,48 @@ impl SecretTree {
         }
     }
 
+    /// The ratchet of a slot above 0 of a leaf, made on first use: ours to
+    /// send from (`own`) or a sibling's or another member's to receive on.
+    fn slot_ratchet(
+        &mut self,
+        ciphersuite: Ciphersuite,
+        crypto: &impl OpenMlsCrypto,
+        index: LeafNodeIndex,
+        secret_type: SecretType,
+        slot: u8,
+        own: bool,
+    ) -> Result<&mut SenderRatchet, SecretTreeError> {
+        if slot >= SLOTS {
+            return Err(SecretTreeError::IndexOutOfBounds);
+        }
+        let key = slot_key(index, secret_type, slot);
+        if !self.slot_ratchets.contains_key(&key) {
+            let root = self
+                .slot_roots
+                .get(index.usize())
+                .and_then(Option::as_ref)
+                .ok_or(SecretTreeError::IndexOutOfBounds)?;
+            // The context is the low byte of the key: the slot and the
+            // secret type (the root is the leaf's own).
+            let secret = root.kdf_expand_label(
+                crypto,
+                ciphersuite,
+                "slot",
+                &[key as u8],
+                ciphersuite.hash_length(),
+            )?;
+            let ratchet = if own {
+                SenderRatchet::EncryptionRatchet(RatchetSecret::initial_ratchet_secret(secret))
+            } else {
+                SenderRatchet::DecryptionRatchet(DecryptionRatchet::new(secret))
+            };
+            self.slot_ratchets.insert(key, ratchet);
+        }
+        self.slot_ratchets
+            .get_mut(&key)
+            .ok_or(SecretTreeError::LibraryError)
+    }
+
     /// Return the next RatchetSecrets that should be used for encryption and
     /// then increments the generation.
     pub(crate) fn secret_for_encryption(
@@ -397,11 +506,17 @@ impl SecretTree {
         crypto: &impl OpenMlsCrypto,
         index: LeafNodeIndex,
         secret_type: SecretType,
+        slot: u8,
     ) -> Result<(u32, RatchetKeyMaterial), SecretTreeError> {
         if self.ratchet_opt(index, secret_type)?.is_none() {
             self.initialize_sender_ratchets(ciphersuite, crypto, index)?;
         }
-        match self.ratchet_mut(index, secret_type)? {
+        let ratchet = if slot == 0 {
+            self.ratchet_mut(index, secret_type)?
+        } else {
+            self.slot_ratchet(ciphersuite, crypto, index, secret_type, slot, true)?
+        };
+        let (generation, material) = match ratchet {
             SenderRatchet::DecryptionRatchet(_) => {
                 log::error!("Invalid ratchet type. Got decryption, expected encryption.");
                 Err(SecretTreeError::RatchetTypeError)
@@ -409,7 +524,8 @@ impl SecretTree {
             SenderRatchet::EncryptionRatchet(enc_ratchet) => {
                 enc_ratchet.ratchet_forward(crypto, ciphersuite)
             }
-        }
+        }?;
+        Ok((wire_generation(slot, generation)?, material))
     }
 
     /// Returns a mutable reference to a specific SenderRatchet. The

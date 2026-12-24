@@ -150,6 +150,23 @@ impl<'a> PublicGroupDiff<'a> {
         )
     }
 
+    /// See [`TreeSyncDiff::derive_sibling_path`].
+    pub(crate) fn derive_sibling_path(
+        &self,
+        crypto: &impl OpenMlsCrypto,
+        leaf_index: LeafNodeIndex,
+        leaf_keypair: &EncryptionKeyPair,
+        update_path: &[UpdatePathNode],
+    ) -> Result<(Vec<EncryptionKeyPair>, BaseCommitSecret), ApplyUpdatePathError> {
+        self.diff.derive_sibling_path(
+            crypto,
+            self.group_context().ciphersuite(),
+            leaf_index,
+            leaf_keypair,
+            update_path,
+        )
+    }
+
     /// Return a reference to the leaf with the given index.
     pub(crate) fn leaf(&self, index: LeafNodeIndex) -> Option<&LeafNode> {
         self.diff.leaf(index)

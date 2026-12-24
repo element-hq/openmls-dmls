@@ -32,6 +32,11 @@ pub struct DmlsCommitMessageBundle {
     pub group_info: Option<GroupInfo>,
 }
 
+/// An operation for devices that share a leaf ("siblings") failed.
+#[derive(Debug, Error)]
+#[error("sibling device operation failed")]
+pub struct SiblingError;
+
 /// Error processing a DMLS message.
 #[derive(Debug, Error)]
 pub enum ProcessDmlsMessageError<StorageError> {
@@ -55,6 +60,66 @@ impl DmlsGroup {
     ) -> Result<openmls_traits::dmls_traits::DmlsEpoch, crate::group::MlsGroupStateError> {
         self.derive_epoch_id(crypto)
             .map_err(|_| crate::group::MlsGroupStateError::UseAfterEviction)
+    }
+
+    /// Declare that this device shares the group's leaf with sibling
+    /// devices, and the slot it sends from: below [`SLOTS`](super::SLOTS)
+    /// and unique among them, or [`LISTEN`](super::LISTEN) if it has none
+    /// yet. Stored in the group's configuration. A device that takes over a
+    /// copy of another's state must call this before anything else: two
+    /// devices sending from one slot would use the same keys and nonces.
+    pub fn set_sibling_slot<Provider: OpenDmlsProvider>(
+        &mut self,
+        provider: &Provider,
+        slot: u8,
+    ) -> Result<(), SiblingError> {
+        if slot >= crate::tree::secret_tree::SLOTS && slot != crate::tree::secret_tree::LISTEN {
+            return Err(SiblingError);
+        }
+        let epoch = self
+            .epoch_id_unless_evicted(provider.crypto())
+            .map_err(|_| SiblingError)?;
+        let provider = provider.provider_for_epoch(epoch);
+        let mut config = self.0.configuration().clone();
+        config.sibling_slot = Some(slot);
+        self.0
+            .set_configuration(provider.storage(), &config)
+            .map_err(|_| SiblingError)
+    }
+
+    /// The serialised key pair of our leaf as of this epoch, for the
+    /// sibling devices that share the leaf: with it they can process the
+    /// commit that brought the leaf in (see [`Self::import_leaf_key`]). It
+    /// is a private key: only ever transfer it encrypted, and erase it
+    /// after use.
+    pub fn export_leaf_key<Provider: OpenDmlsProvider>(
+        &self,
+        provider: &Provider,
+    ) -> Result<Vec<u8>, SiblingError> {
+        let epoch = self
+            .epoch_id_unless_evicted(provider.crypto())
+            .map_err(|_| SiblingError)?;
+        let provider = provider.provider_for_epoch(epoch);
+        let leaf = self.0.own_leaf().ok_or(SiblingError)?;
+        self.0
+            .read_epoch_keypairs(provider.storage())
+            .map_err(|_| SiblingError)?
+            .into_iter()
+            .find(|pair| pair.public_key() == leaf.encryption_key())
+            .and_then(|pair| tls_codec::Serialize::tls_serialize_detached(&pair).ok())
+            .ok_or(SiblingError)
+    }
+
+    /// Store a leaf key pair a sibling exported with
+    /// [`Self::export_leaf_key`]. A commit from our own leaf that brings in
+    /// that key can then be processed like anyone else's.
+    pub fn import_leaf_key<Provider: OpenDmlsProvider>(
+        provider: &Provider,
+        key: &[u8],
+    ) -> Result<(), SiblingError> {
+        let pair = <crate::treesync::node::encryption_keys::EncryptionKeyPair as tls_codec::Deserialize>::tls_deserialize_exact(key)
+            .map_err(|_| SiblingError)?;
+        pair.write(provider.storage()).map_err(|_| SiblingError)
     }
 
     /// Add members to the group.
@@ -235,6 +300,33 @@ impl DmlsGroup {
         leaf_node_parameters: LeafNodeParameters,
     ) -> Result<DmlsCommitMessageBundle, SelfUpdateError<<Provider as OpenMlsProvider>::StorageError>>
     {
+        self.commit_changing_signer(
+            provider,
+            signer,
+            key_packages_to_add,
+            leaf_indices_to_remove,
+            update_others,
+            leaf_node_parameters,
+            None,
+        )
+    }
+
+    /// [`Self::commit_with_membership_changes`], which also moves our leaf
+    /// to `new_signer`'s credential and signature key, if given: the commit
+    /// is signed by `signer` (the key the leaf has now), the new leaf node
+    /// by the new one.
+    #[allow(clippy::too_many_arguments)]
+    pub fn commit_changing_signer<Provider: OpenDmlsProvider, S: Signer>(
+        &mut self,
+        provider: &Provider,
+        signer: &S,
+        key_packages_to_add: Vec<KeyPackage>,
+        leaf_indices_to_remove: Vec<LeafNodeIndex>,
+        update_others: Vec<UpdateOtherProposal>,
+        leaf_node_parameters: LeafNodeParameters,
+        new_signer: Option<crate::credentials::NewSignerBundle<'_, S>>,
+    ) -> Result<DmlsCommitMessageBundle, SelfUpdateError<<Provider as OpenMlsProvider>::StorageError>>
+    {
         let epoch = self.epoch_id_unless_evicted(provider.crypto())?;
         let provider = provider.provider_for_epoch(epoch.clone());
 
@@ -254,9 +346,18 @@ impl DmlsGroup {
             .leaf_node_parameters(leaf_node_parameters)
             .consume_proposal_store(false)
             .force_self_update(true)
-            .load_psks(provider.storage())?
-            .build(provider.rand(), provider.crypto(), signer, |_| true)?
-            .stage_commit(&provider)?;
+            .load_psks(provider.storage())?;
+        let bundle = match new_signer {
+            Some(new_signer) => bundle.build_with_new_signer(
+                provider.rand(),
+                provider.crypto(),
+                signer,
+                new_signer,
+                |_| true,
+            )?,
+            None => bundle.build(provider.rand(), provider.crypto(), signer, |_| true)?,
+        }
+        .stage_commit(&provider)?;
 
         let (message, welcome, group_info) = bundle.into_contents();
         let dmls_message = DmlsMessageOut { epoch, message };
