@@ -185,6 +185,7 @@ pub(crate) enum TreeSyncDiffError {
 /// TreeKem error
 #[derive(Error, Debug, PartialEq, Clone)]
 #[allow(clippy::enum_variant_names)]
+#[allow(dead_code)] // not constructed in this fork
 pub(crate) enum TreeKemError {
     /// See [`LibraryError`] for more details.
     #[error(transparent)]

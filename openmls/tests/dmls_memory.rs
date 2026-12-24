@@ -1,0 +1,320 @@
+//! DMLS over [`openmls_memory_storage::DmlsMemoryStorage`].
+//!
+//! The first test is the SQLite-backed `dmls::cant_process_same_commit_twice`
+//! on the in-memory backend, to show that its epoch partitioning behaves as
+//! SQLite's does: `provider_for_epoch`, the `clone_epoch_data` inside
+//! `merge_staged_commit`, partitioned reads in `process_message`, and reads
+//! of an older epoch through `load_for_epoch`.
+//!
+//! The provider (`RustCrypto` with `DmlsMemoryStorage`) is built by hand:
+//! the `#[opendmls_test]` macro only knows the SQLite one.
+
+#![cfg(all(feature = "test-utils", not(target_arch = "wasm32")))]
+
+use openmls::{
+    group::{
+        dmls::{
+            dmls_group::DmlsGroup, dmls_message::DmlsMessageIn, wrappers::ProcessDmlsMessageError,
+        },
+        MlsGroupCreateConfig, MlsGroupJoinConfig, ProcessMessageError, StagedWelcome,
+    },
+    prelude::{
+        test_utils::new_credential, Ciphersuite, CredentialWithKey, GroupId, KeyPackage,
+        LeafNodeParameters, ProcessedMessageContent,
+    },
+};
+use openmls_basic_credential::SignatureKeyPair;
+use openmls_memory_storage::DmlsMemoryStorage;
+use openmls_rust_crypto::RustCrypto;
+use openmls_traits::{
+    dmls_traits::{DmlsEpoch, DmlsStorageProvider as _, OpenDmlsProvider},
+    OpenMlsProvider,
+};
+use tls_codec::{Deserialize as _, Serialize as _};
+
+/// A device's `OpenDmlsProvider`: `RustCrypto` with the in-memory,
+/// epoch-partitioned `DmlsMemoryStorage`.
+#[derive(Default)]
+struct MemProvider {
+    crypto: RustCrypto,
+    storage: DmlsMemoryStorage,
+}
+
+impl OpenMlsProvider for MemProvider {
+    type CryptoProvider = RustCrypto;
+    type RandProvider = RustCrypto;
+    type StorageProvider = DmlsMemoryStorage;
+
+    fn storage(&self) -> &Self::StorageProvider {
+        &self.storage
+    }
+    fn crypto(&self) -> &Self::CryptoProvider {
+        &self.crypto
+    }
+    fn rand(&self) -> &Self::RandProvider {
+        &self.crypto
+    }
+}
+
+impl OpenDmlsProvider for MemProvider {
+    fn provider_for_epoch(&self, epoch: DmlsEpoch) -> Self {
+        Self {
+            crypto: RustCrypto::default(),
+            storage: self.storage.storage_provider_for_epoch(epoch),
+        }
+    }
+}
+
+fn create_alice_group(
+    ciphersuite: Ciphersuite,
+    provider: &impl OpenDmlsProvider,
+) -> (DmlsGroup, CredentialWithKey, SignatureKeyPair) {
+    let group_config = MlsGroupCreateConfig::builder()
+        .use_ratchet_tree_extension(true)
+        .ciphersuite(ciphersuite)
+        .build();
+
+    let (credential_with_key, signature_keys) =
+        new_credential(provider, b"Alice", ciphersuite.signature_algorithm());
+
+    let group = DmlsGroup::new(
+        provider,
+        &signature_keys,
+        &group_config,
+        credential_with_key.clone(),
+    )
+    .expect("group creation failed");
+
+    (group, credential_with_key, signature_keys)
+}
+
+#[test]
+fn memory_backed_dmls_commit_roundtrip() {
+    let ciphersuite = Ciphersuite::MLS_128_DHKEMX25519_CHACHA20POLY1305_SHA256_Ed25519;
+
+    let alice_provider = MemProvider::default();
+    let (mut alice_group, _alice_credential, alice_signer) =
+        create_alice_group(ciphersuite, &alice_provider);
+
+    let bob_provider = MemProvider::default();
+    let (bob_credential, bob_signer) =
+        new_credential(&bob_provider, b"Bob", ciphersuite.signature_algorithm());
+
+    let bob_kpb = KeyPackage::builder()
+        .build(ciphersuite, &bob_provider, &bob_signer, bob_credential)
+        .unwrap();
+
+    // Alice invites Bob.
+    let (_commit, welcome, _group_info) = alice_group
+        .add_members(
+            &alice_provider,
+            &alice_signer,
+            &[bob_kpb.key_package().clone()],
+        )
+        .unwrap();
+
+    alice_group.merge_pending_commit(&alice_provider).unwrap();
+    let epoch_id = alice_group
+        .derive_epoch_id(alice_provider.crypto())
+        .unwrap();
+
+    // Bob joins from the Welcome: his group state is built in a new epoch
+    // partition of his own store.
+    let group_config = MlsGroupJoinConfig::builder().build();
+    let bob_staged_welcome = StagedWelcome::new_from_welcome(
+        &bob_provider,
+        &group_config,
+        welcome.into_welcome().unwrap(),
+        None,
+    )
+    .unwrap();
+    let mut bob_group = DmlsGroup::from_staged_welcome(&bob_provider, bob_staged_welcome).unwrap();
+
+    // Bob self-updates and Alice processes + merges the commit (exercises
+    // clone_epoch_data old->temp->new inside merge_staged_commit).
+    let first_commit_result = bob_group
+        .self_update(&bob_provider, &bob_signer, LeafNodeParameters::default())
+        .unwrap();
+    let dmls_message_bytes = first_commit_result
+        .dmls_message
+        .tls_serialize_detached()
+        .unwrap();
+    let dmls_message = DmlsMessageIn::tls_deserialize_exact(dmls_message_bytes.as_slice()).unwrap();
+
+    let processed_message = alice_group
+        .process_message(&alice_provider, dmls_message.clone())
+        .unwrap();
+    let ProcessedMessageContent::StagedCommitMessage(staged_commit) =
+        processed_message.into_content()
+    else {
+        panic!("Expected a staged commit message");
+    };
+    alice_group
+        .merge_staged_commit(&alice_provider, *staged_commit)
+        .unwrap();
+
+    // Load the group state of the epoch before the commit: a read of one
+    // older epoch's partition.
+    let mut alice_old_group = DmlsGroup::load_for_epoch(
+        alice_provider.storage(),
+        epoch_id.clone(),
+        alice_group.group_id(),
+    )
+    .unwrap();
+
+    // Processing the same commit again must fail (its init secret input is
+    // punctured), which shows the older epoch's state was read back from its
+    // partition as it was left.
+    let err = alice_old_group
+        .process_message(&alice_provider, dmls_message)
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        ProcessDmlsMessageError::ProcessMessageError(ProcessMessageError::InvalidCommit(
+            openmls::group::StageCommitError::LibraryError(_)
+        ))
+    ));
+
+    // A fresh commit on the old epoch still processes + merges cleanly.
+    bob_group.clear_pending_commit(&bob_provider).unwrap();
+    let second_commit_result = bob_group
+        .self_update(&bob_provider, &bob_signer, LeafNodeParameters::default())
+        .unwrap();
+    let dmls_message_bytes = second_commit_result
+        .dmls_message
+        .tls_serialize_detached()
+        .unwrap();
+    let dmls_message = DmlsMessageIn::tls_deserialize_exact(dmls_message_bytes.as_slice()).unwrap();
+
+    let processed_message = alice_old_group
+        .process_message(&alice_provider, dmls_message)
+        .unwrap();
+    let ProcessedMessageContent::StagedCommitMessage(staged_commit) =
+        processed_message.into_content()
+    else {
+        panic!("Expected a staged commit message");
+    };
+    alice_old_group
+        .merge_staged_commit(&alice_provider, *staged_commit)
+        .unwrap();
+}
+
+/// A member that a commit removes merges it without a panic (it has no new
+/// epoch to move to), and its group then refuses to be used.
+#[test]
+fn a_removed_member_merges_the_commit_that_removes_it() {
+    let ciphersuite = Ciphersuite::MLS_128_DHKEMX25519_CHACHA20POLY1305_SHA256_Ed25519;
+    let alice_provider = MemProvider::default();
+    let (mut alice_group, _, alice_signer) = create_alice_group(ciphersuite, &alice_provider);
+    let bob_provider = MemProvider::default();
+    let (bob_credential, bob_signer) =
+        new_credential(&bob_provider, b"Bob", ciphersuite.signature_algorithm());
+    let bob_kpb = KeyPackage::builder()
+        .build(ciphersuite, &bob_provider, &bob_signer, bob_credential)
+        .unwrap();
+    let (_, welcome, _) = alice_group
+        .add_members(
+            &alice_provider,
+            &alice_signer,
+            &[bob_kpb.key_package().clone()],
+        )
+        .unwrap();
+    alice_group.merge_pending_commit(&alice_provider).unwrap();
+    let bob_staged_welcome = StagedWelcome::new_from_welcome(
+        &bob_provider,
+        &MlsGroupJoinConfig::builder().build(),
+        welcome.into_welcome().unwrap(),
+        None,
+    )
+    .unwrap();
+    let mut bob_group = DmlsGroup::from_staged_welcome(&bob_provider, bob_staged_welcome).unwrap();
+
+    let (removal, ..) = alice_group
+        .remove_members(
+            &alice_provider,
+            &alice_signer,
+            &[bob_group.own_leaf_index()],
+        )
+        .unwrap();
+    let removal =
+        DmlsMessageIn::tls_deserialize_exact(removal.tls_serialize_detached().unwrap().as_slice())
+            .unwrap();
+    assert_eq!(removal.group_id(), Some(alice_group.group_id()));
+
+    let processed = bob_group.process_message(&bob_provider, removal).unwrap();
+    let ProcessedMessageContent::StagedCommitMessage(staged_commit) = processed.into_content()
+    else {
+        panic!("Expected a staged commit message");
+    };
+    bob_group
+        .merge_staged_commit(&bob_provider, *staged_commit)
+        .unwrap();
+
+    assert!(!bob_group.is_active());
+    assert!(bob_group.derive_epoch_id(bob_provider.crypto()).is_err());
+    bob_group.clear_pending_commit(&bob_provider).unwrap();
+    bob_group
+        .self_update(&bob_provider, &bob_signer, LeafNodeParameters::default())
+        .unwrap_err();
+    bob_group
+        .create_message(&bob_provider, &bob_signer, b"hello")
+        .unwrap_err();
+}
+
+#[test]
+fn a_group_is_created_with_the_group_id_given() {
+    let ciphersuite = Ciphersuite::MLS_128_DHKEMX25519_CHACHA20POLY1305_SHA256_Ed25519;
+    let provider = MemProvider::default();
+    let (credential, signer) =
+        new_credential(&provider, b"Alice", ciphersuite.signature_algorithm());
+    let config = MlsGroupCreateConfig::builder()
+        .ciphersuite(ciphersuite)
+        .build();
+    let group_id = GroupId::from_slice(b"chosen by the application");
+    let group =
+        DmlsGroup::new_with_group_id(&provider, &signer, &config, credential, group_id.clone())
+            .unwrap();
+    assert_eq!(group.group_id(), &group_id);
+
+    // It is stored under the epoch it is in, like any other.
+    let epoch = group.derive_epoch_id(provider.crypto()).unwrap();
+    assert!(DmlsGroup::load_for_epoch(provider.storage(), epoch, &group_id).is_some());
+}
+
+/// The HPKE key sweep keeps the keys it is told to and deletes the rest.
+#[test]
+fn the_key_sweep_keeps_only_the_retained() {
+    let ciphersuite = Ciphersuite::MLS_128_DHKEMX25519_CHACHA20POLY1305_SHA256_Ed25519;
+    let alice_provider = MemProvider::default();
+    let (mut alice_group, _, alice_signer) = create_alice_group(ciphersuite, &alice_provider);
+    let bob_provider = MemProvider::default();
+    let (bob_credential, bob_signer) =
+        new_credential(&bob_provider, b"Bob", ciphersuite.signature_algorithm());
+    let bob_kpb = KeyPackage::builder()
+        .build(ciphersuite, &bob_provider, &bob_signer, bob_credential)
+        .unwrap();
+    alice_group
+        .add_members(
+            &alice_provider,
+            &alice_signer,
+            &[bob_kpb.key_package().clone()],
+        )
+        .unwrap();
+    alice_group.merge_pending_commit(&alice_provider).unwrap();
+
+    // Alice's index holds her genesis leaf key and her add's path (a leaf
+    // and a parent); the partition keeps the path, so a sweep retaining only
+    // the current leaf's key drops the other two.
+    let storage = alice_provider.storage();
+    assert_eq!(storage.encryption_key_pair_count(), 3);
+    let own = alice_group.own_leaf_index();
+    let current = alice_group
+        .members()
+        .find(|m| m.index == own)
+        .unwrap()
+        .encryption_key;
+    storage.gc_encryption_keys_except(&[current]).unwrap();
+    assert_eq!(storage.encryption_key_pair_count(), 1);
+    storage.gc_encryption_keys_except(&[]).unwrap();
+    assert_eq!(storage.encryption_key_pair_count(), 0);
+}

@@ -28,12 +28,13 @@ impl DmlsMessageIn {
         &self.epoch
     }
 
-    /// Returns the group ID of the message.
-    pub fn group_id(&self) -> &GroupId {
+    /// Returns the group ID of the message, or `None` if it is neither a
+    /// public nor a private message (only those are bound to a group here).
+    pub fn group_id(&self) -> Option<&GroupId> {
         match &self.message.body {
-            MlsMessageBodyIn::PublicMessage(msg) => msg.group_id(),
-            MlsMessageBodyIn::PrivateMessage(msg) => msg.group_id(),
-            _ => panic!("Invalid message type for group ID extraction"),
+            MlsMessageBodyIn::PublicMessage(msg) => Some(msg.group_id()),
+            MlsMessageBodyIn::PrivateMessage(msg) => Some(msg.group_id()),
+            _ => None,
         }
     }
 }

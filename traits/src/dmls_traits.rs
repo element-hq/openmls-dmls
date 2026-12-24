@@ -57,6 +57,31 @@ pub trait DmlsStorageProvider<const VERSION: u16>: StorageProvider<VERSION> {
 
     /// Deletes the data of this provider's epoch.
     fn delete_epoch_data(&self) -> Result<(), Self::Error>;
+
+    /// Deletes every HPKE key pair in the global (epoch-agnostic) key pair
+    /// index whose public key is not in `retain`.
+    ///
+    /// Key pairs written with `write_encryption_key_pair` are indexed by
+    /// public key alone, so that the target of an UpdateOther proposal finds
+    /// its key pair whichever epoch partition wrote it.
+    /// [`Self::delete_epoch_data`] therefore leaves them alone and they
+    /// accumulate: without this sweep the private keys of leaves replaced
+    /// long ago stay in storage, which weakens forward secrecy.
+    ///
+    /// Call it periodically with every public key that must stay usable:
+    /// the leaf encryption keys in the tree of every epoch still held, and
+    /// those of unconsumed KeyPackages if the implementation indexes them
+    /// here.
+    ///
+    /// An entry of `retain` is a public key in the encoding the
+    /// implementation indexes it by, which differs between implementations:
+    /// see theirs.
+    ///
+    /// The default implementation deletes nothing.
+    fn gc_encryption_keys_except(&self, retain: &[Vec<u8>]) -> Result<(), Self::Error> {
+        let _ = retain;
+        Ok(())
+    }
 }
 
 pub trait OpenDmlsProvider:

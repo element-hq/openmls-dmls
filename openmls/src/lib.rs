@@ -1,4 +1,9 @@
 #![doc = include_str!("../README.md")]
+// Code inherited from upstream trips the `mismatched_lifetime_syntaxes`
+// lint (Rust 1.89): allowed crate-wide, to leave upstream's signatures as
+// they are.
+#![allow(unknown_lints)]
+#![allow(mismatched_lifetime_syntaxes)]
 //! ## Quick Start
 //! For a quick start to learn how OpenMLS works here's the basic code to set
 //! up to parties and have them create a group.

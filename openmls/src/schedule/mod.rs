@@ -380,7 +380,13 @@ impl ChildInitSecret {
             .evaluate(crypto, ciphersuite, pprf_input.as_slice())
             .map_err(|e| {
                 log::error!("Error deriving child init secret: {:?}", e);
-                CryptoError::InvalidLength
+                // An input that is already punctured means this commit's
+                // init secret was derived before (the commit has been
+                // processed already): keep that apart from other failures.
+                match e {
+                    pprf::PprfError::PuncturedInput => CryptoError::PuncturedInput,
+                    _ => CryptoError::InvalidLength,
+                }
             })?;
         log_crypto!(trace, "Child init secret: {:x?}", secret);
         Ok(Self { secret })

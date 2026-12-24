@@ -218,7 +218,7 @@ impl MlsGroup {
     /// our self-updated leaf via UpdateOther — the corresponding HPKE
     /// private key was stored when WE did our original self_update at
     /// some sibling extremity's slice, and the slice-agnostic
-    /// `encryption_key_pair` lookup on phnx-dmls-port makes it findable
+    /// `encryption_key_pair` lookup in this fork makes it findable
     /// regardless of which slice the commit is being processed against
     /// (provided `store_epoch_keypairs` has mirrored it into the global
     /// `openmls_encryption_keys` index, which it now does).
@@ -252,6 +252,16 @@ impl MlsGroup {
         // storage — that's the "this UpdateOther was for someone else"
         // case, where the key would be a peer's private key we couldn't
         // have anyway.
+        //
+        // The lookup is not scoped to this group either: it also returns a
+        // keypair we hold for another group. A member of this group cannot
+        // make use of that, because `validate_update_other_proposals`
+        // requires the new leaf to carry the signature key and credential
+        // of the leaf it replaces, and the leaf is signed over the group id
+        // and its index: only we can have made such a leaf around one of our
+        // encryption keys. (Scoping the lookup by `own_leaf_nodes` would not
+        // do instead: those are per epoch partition, and the key a
+        // fork-merge UpdateOther brings was written in a sibling epoch's.)
         use crate::framing::mls_content_in::FramedContentBodyIn;
         if let FramedContentBodyIn::Commit(commit) = incoming_body {
             let own_idx = self.own_leaf_index();

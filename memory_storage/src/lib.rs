@@ -12,19 +12,61 @@ mod test_store;
 #[cfg(feature = "persistence")]
 pub mod persistence;
 
+/// In-memory, epoch-partitioned DMLS storage backend (wasm-friendly
+/// alternative to `openmls_sqlite_storage`).
+pub mod dmls;
+pub use dmls::DmlsMemoryStorage;
+
 #[derive(Debug, Default)]
 pub struct MemoryStorage {
-    pub values: RwLock<HashMap<Vec<u8>, Vec<u8>>>,
+    values: RwLock<HashMap<Vec<u8>, Vec<u8>>>,
+    /// Write generation: bumped every time [`Self::values_mut`] hands out
+    /// the write guard. Lets a consumer that diffs snapshots of the store
+    /// (see `DmlsMemoryStorage::compute_dirty`) skip one that has not
+    /// changed, instead of cloning and comparing every row.
+    generation: std::sync::atomic::AtomicU64,
+}
+
+impl MemoryStorage {
+    /// Build a storage seeded from an existing map (generation starts at 0).
+    pub fn from_map(map: HashMap<Vec<u8>, Vec<u8>>) -> Self {
+        Self {
+            values: RwLock::new(map),
+            generation: std::sync::atomic::AtomicU64::new(0),
+        }
+    }
+
+    /// Read access to the underlying key/value map.
+    pub fn values(&self) -> std::sync::RwLockReadGuard<'_, HashMap<Vec<u8>, Vec<u8>>> {
+        self.values.read().unwrap()
+    }
+
+    /// Write access to the underlying key/value map. Bumps the write
+    /// generation, so take it only to mutate: a store that looks changed is
+    /// diffed in full on the next persist (correct, but wasted work).
+    pub fn values_mut(&self) -> std::sync::RwLockWriteGuard<'_, HashMap<Vec<u8>, Vec<u8>>> {
+        // Bumped while holding the lock: bumped before, a reader could pair
+        // the new generation with the values as they were.
+        let values = self.values.write().unwrap();
+        self.generation
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        values
+    }
+
+    /// The current write generation. Read it before snapshotting the values,
+    /// so that a concurrent write can only make the recorded generation stale
+    /// (a needless diff on the next flush), never ahead of the data.
+    pub fn generation(&self) -> u64 {
+        self.generation.load(std::sync::atomic::Ordering::Relaxed)
+    }
 }
 
 // For testing we want to clone.
 #[cfg(feature = "test-utils")]
 impl Clone for MemoryStorage {
     fn clone(&self) -> Self {
-        let values = self.values.read().unwrap();
-        Self {
-            values: RwLock::new(values.clone()),
-        }
+        let values = self.values().clone();
+        Self::from_map(values)
     }
 }
 
@@ -32,7 +74,7 @@ impl Clone for MemoryStorage {
 #[cfg(feature = "test-utils")]
 impl MemoryStorage {
     pub fn serialize(&self, w: &mut Vec<u8>) -> std::io::Result<usize> {
-        let values = self.values.read().unwrap();
+        let values = self.values();
 
         let mut written = 8;
         let count = (values.len() as u64).to_be_bytes();
@@ -78,9 +120,7 @@ impl MemoryStorage {
             count -= 1;
         }
 
-        Ok(Self {
-            values: RwLock::new(map),
-        })
+        Ok(Self::from_map(map))
     }
 }
 
@@ -93,7 +133,7 @@ impl MemoryStorage {
         key: &[u8],
         value: Vec<u8>,
     ) -> Result<(), <Self as StorageProvider<CURRENT_VERSION>>::Error> {
-        let mut values = self.values.write().unwrap();
+        let mut values = self.values_mut();
         let storage_key = build_key_from_vec::<VERSION>(label, key.to_vec());
 
         #[cfg(feature = "test-utils")]
@@ -110,7 +150,7 @@ impl MemoryStorage {
         key: &[u8],
         value: Vec<u8>,
     ) -> Result<(), <Self as StorageProvider<CURRENT_VERSION>>::Error> {
-        let mut values = self.values.write().unwrap();
+        let mut values = self.values_mut();
         let storage_key = build_key_from_vec::<VERSION>(label, key.to_vec());
 
         #[cfg(feature = "test-utils")]
@@ -137,7 +177,7 @@ impl MemoryStorage {
         key: &[u8],
         value: Vec<u8>,
     ) -> Result<(), <Self as StorageProvider<CURRENT_VERSION>>::Error> {
-        let mut values = self.values.write().unwrap();
+        let mut values = self.values_mut();
         let storage_key = build_key_from_vec::<VERSION>(label, key.to_vec());
 
         #[cfg(feature = "test-utils")]
@@ -167,7 +207,7 @@ impl MemoryStorage {
         label: &[u8],
         key: &[u8],
     ) -> Result<Option<V>, <Self as StorageProvider<CURRENT_VERSION>>::Error> {
-        let values = self.values.read().unwrap();
+        let values = self.values();
         let storage_key = build_key_from_vec::<VERSION>(label, key.to_vec());
 
         #[cfg(feature = "test-utils")]
@@ -192,7 +232,7 @@ impl MemoryStorage {
         label: &[u8],
         key: &[u8],
     ) -> Result<Vec<V>, <Self as StorageProvider<CURRENT_VERSION>>::Error> {
-        let values = self.values.read().unwrap();
+        let values = self.values();
 
         let mut storage_key = label.to_vec();
         storage_key.extend_from_slice(key);
@@ -221,7 +261,7 @@ impl MemoryStorage {
         label: &[u8],
         key: &[u8],
     ) -> Result<(), <Self as StorageProvider<CURRENT_VERSION>>::Error> {
-        let mut values = self.values.write().unwrap();
+        let mut values = self.values_mut();
 
         let mut storage_key = label.to_vec();
         storage_key.extend_from_slice(key);
@@ -320,7 +360,7 @@ impl StorageProvider<CURRENT_VERSION> for MemoryStorage {
         group_id: &GroupId,
         interim_transcript_hash: &InterimTranscriptHash,
     ) -> Result<(), Self::Error> {
-        let mut values = self.values.write().unwrap();
+        let mut values = self.values_mut();
         let key = build_key::<CURRENT_VERSION, &GroupId>(INTERIM_TRANSCRIPT_HASH_LABEL, group_id);
         let value = serde_json::to_vec(&interim_transcript_hash).unwrap();
 
@@ -336,7 +376,7 @@ impl StorageProvider<CURRENT_VERSION> for MemoryStorage {
         group_id: &GroupId,
         group_context: &GroupContext,
     ) -> Result<(), Self::Error> {
-        let mut values = self.values.write().unwrap();
+        let mut values = self.values_mut();
         let key = build_key::<CURRENT_VERSION, &GroupId>(GROUP_CONTEXT_LABEL, group_id);
         let value = serde_json::to_vec(&group_context).unwrap();
 
@@ -352,7 +392,7 @@ impl StorageProvider<CURRENT_VERSION> for MemoryStorage {
         group_id: &GroupId,
         confirmation_tag: &ConfirmationTag,
     ) -> Result<(), Self::Error> {
-        let mut values = self.values.write().unwrap();
+        let mut values = self.values_mut();
         let key = build_key::<CURRENT_VERSION, &GroupId>(CONFIRMATION_TAG_LABEL, group_id);
         let value = serde_json::to_vec(&confirmation_tag).unwrap();
 
@@ -368,7 +408,7 @@ impl StorageProvider<CURRENT_VERSION> for MemoryStorage {
         public_key: &SignaturePublicKey,
         signature_key_pair: &SignatureKeyPair,
     ) -> Result<(), Self::Error> {
-        let mut values = self.values.write().unwrap();
+        let mut values = self.values_mut();
         let key =
             build_key::<CURRENT_VERSION, &SignaturePublicKey>(SIGNATURE_KEY_PAIR_LABEL, public_key);
         let value = serde_json::to_vec(&signature_key_pair).unwrap();
@@ -416,7 +456,7 @@ impl StorageProvider<CURRENT_VERSION> for MemoryStorage {
         &self,
         group_id: &GroupId,
     ) -> Result<Option<TreeSync>, Self::Error> {
-        let values = self.values.read().unwrap();
+        let values = self.values();
         let key = build_key::<CURRENT_VERSION, &GroupId>(TREE_LABEL, group_id);
 
         let Some(value) = values.get(&key) else {
@@ -434,7 +474,7 @@ impl StorageProvider<CURRENT_VERSION> for MemoryStorage {
         &self,
         group_id: &GroupId,
     ) -> Result<Option<GroupContext>, Self::Error> {
-        let values = self.values.read().unwrap();
+        let values = self.values();
         let key = build_key::<CURRENT_VERSION, &GroupId>(GROUP_CONTEXT_LABEL, group_id);
 
         let Some(value) = values.get(&key) else {
@@ -452,7 +492,7 @@ impl StorageProvider<CURRENT_VERSION> for MemoryStorage {
         &self,
         group_id: &GroupId,
     ) -> Result<Option<InterimTranscriptHash>, Self::Error> {
-        let values = self.values.read().unwrap();
+        let values = self.values();
         let key = build_key::<CURRENT_VERSION, &GroupId>(INTERIM_TRANSCRIPT_HASH_LABEL, group_id);
 
         let Some(value) = values.get(&key) else {
@@ -470,7 +510,7 @@ impl StorageProvider<CURRENT_VERSION> for MemoryStorage {
         &self,
         group_id: &GroupId,
     ) -> Result<Option<ConfirmationTag>, Self::Error> {
-        let values = self.values.read().unwrap();
+        let values = self.values();
         let key = build_key::<CURRENT_VERSION, &GroupId>(CONFIRMATION_TAG_LABEL, group_id);
 
         let Some(value) = values.get(&key) else {
@@ -488,7 +528,7 @@ impl StorageProvider<CURRENT_VERSION> for MemoryStorage {
         &self,
         public_key: &SignaturePublicKey,
     ) -> Result<Option<SignatureKeyPair>, Self::Error> {
-        let values = self.values.read().unwrap();
+        let values = self.values();
 
         let key =
             build_key::<CURRENT_VERSION, &SignaturePublicKey>(SIGNATURE_KEY_PAIR_LABEL, public_key);
@@ -812,7 +852,7 @@ impl StorageProvider<CURRENT_VERSION> for MemoryStorage {
         let storage_key = build_key_from_vec::<CURRENT_VERSION>(EPOCH_KEY_PAIRS_LABEL, key);
         log::debug!("Reading encryption epoch key pairs");
 
-        let values = self.values.read().unwrap();
+        let values = self.values();
         let value = values.get(&storage_key);
 
         #[cfg(feature = "test-utils")]
@@ -850,7 +890,7 @@ impl StorageProvider<CURRENT_VERSION> for MemoryStorage {
         // Get all proposal refs for this group.
         let proposal_refs: Vec<ProposalRef> =
             self.read_list(PROPOSAL_QUEUE_REFS_LABEL, &serde_json::to_vec(group_id)?)?;
-        let mut values = self.values.write().unwrap();
+        let mut values = self.values_mut();
         for proposal_ref in proposal_refs {
             // Delete all proposals.
             let key = serde_json::to_vec(&(group_id, proposal_ref))?;

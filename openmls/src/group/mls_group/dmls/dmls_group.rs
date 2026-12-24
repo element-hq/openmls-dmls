@@ -1,5 +1,5 @@
 //! This module contains the [`DmlsGroup`] struct, which is a wrapper around
-//! [`MlsGroup`] that provides DMLs-specific functionality.
+//! [`MlsGroup`] that provides DMLS-specific functionality.
 use std::{mem, ops::Deref};
 
 use openmls_traits::{
@@ -24,7 +24,7 @@ use crate::{
 };
 
 /// The [`DmlsGroup`] struct is a wrapper around [`MlsGroup`] that provides
-/// DMLs-specific functionality.
+/// DMLS-specific functionality.
 pub struct DmlsGroup(pub(super) MlsGroup);
 
 impl Deref for DmlsGroup {
@@ -58,12 +58,48 @@ pub enum DmlsMergeError<StorageError> {
 }
 
 impl DmlsGroup {
-    /// Creates a new [`DmlsGroup`] instance.
+    /// Creates a new [`DmlsGroup`] with a random [`GroupId`].
     pub fn new<Provider: OpenDmlsProvider>(
         provider: &Provider,
         signer: &impl Signer,
         mls_group_create_config: &MlsGroupCreateConfig,
         credential_with_key: CredentialWithKey,
+    ) -> Result<Self, NewGroupError<<Provider as OpenMlsProvider>::StorageError>> {
+        Self::new_inner(
+            provider,
+            signer,
+            mls_group_create_config,
+            credential_with_key,
+            None,
+        )
+    }
+
+    /// Creates a new [`DmlsGroup`] with the given [`GroupId`]. For an
+    /// application that derives the group id from an identifier of its own
+    /// (a chat room's, say), so that whoever joins from a Welcome can check
+    /// that the group is the one the invitation claims it is.
+    pub fn new_with_group_id<Provider: OpenDmlsProvider>(
+        provider: &Provider,
+        signer: &impl Signer,
+        mls_group_create_config: &MlsGroupCreateConfig,
+        credential_with_key: CredentialWithKey,
+        group_id: GroupId,
+    ) -> Result<Self, NewGroupError<<Provider as OpenMlsProvider>::StorageError>> {
+        Self::new_inner(
+            provider,
+            signer,
+            mls_group_create_config,
+            credential_with_key,
+            Some(group_id),
+        )
+    }
+
+    fn new_inner<Provider: OpenDmlsProvider>(
+        provider: &Provider,
+        signer: &impl Signer,
+        mls_group_create_config: &MlsGroupCreateConfig,
+        credential_with_key: CredentialWithKey,
+        group_id: Option<GroupId>,
     ) -> Result<Self, NewGroupError<<Provider as OpenMlsProvider>::StorageError>> {
         let ciphersuite = mls_group_create_config.ciphersuite();
         let rand_temp_epoch = provider
@@ -72,7 +108,11 @@ impl DmlsGroup {
             .unwrap();
         let temp_epoch = DmlsEpoch(rand_temp_epoch);
         let temp_epoch_provider = provider.provider_for_epoch(temp_epoch.clone());
-        let group = MlsGroupBuilder::new().build_internal(
+        let mut builder = MlsGroupBuilder::new();
+        if let Some(gid) = group_id {
+            builder = builder.with_group_id(gid);
+        }
+        let group = builder.build_internal(
             &temp_epoch_provider,
             signer,
             credential_with_key,
@@ -124,17 +164,20 @@ impl DmlsGroup {
         provider: &Provider,
         staged_commit: StagedCommit,
     ) -> Result<(), DmlsMergeError<<Provider as OpenMlsProvider>::StorageError>> {
-        let old_epoch = self.derive_epoch_id(provider.crypto()).unwrap();
+        let old_epoch = self.derive_epoch_id(provider.crypto())?;
         let old_epoch_storage = provider.storage().storage_provider_for_epoch(old_epoch);
-        let temp_new_epoch = DmlsEpoch::random(provider.rand(), self.ciphersuite()).unwrap();
+        let temp_new_epoch = DmlsEpoch::random(provider.rand(), self.ciphersuite())
+            .map_err(|_| LibraryError::custom("no randomness for a temporary epoch id"))
+            .map_err(MergeCommitError::LibraryError)?;
         // We clone the data from the old epoch storage to the new epoch
         // storage. This allows us to still process commits that are sent to the
         // old epoch. All we have to do at the end is update the init secret of
         // the old epoch to get the improved FS from the PPRF and discard the
         // pending commit we just merged.
 
-        // TODO: Remove unwrap
-        old_epoch_storage.clone_epoch_data(&temp_new_epoch).unwrap();
+        old_epoch_storage
+            .clone_epoch_data(&temp_new_epoch)
+            .map_err(MergeCommitError::StorageError)?;
 
         let temp_new_epoch_storage = provider
             .storage()
@@ -150,36 +193,59 @@ impl DmlsGroup {
         let init_secret = staged_commit.init_secret().cloned();
 
         // All operations are now done on the new epoch storage
-        self.0
-            .merge_staged_commit_inner(&temp_new_epoch_storage, staged_commit)?;
+        if let Err(error) = self
+            .0
+            .merge_staged_commit_inner(&temp_new_epoch_storage, staged_commit)
+        {
+            // Do not leave the half-merged clone behind.
+            let _ = temp_new_epoch_storage.delete_epoch_data();
+            return Err(error.into());
+        }
 
         if let Some(init_secret) = init_secret {
             // Store the init secret of the old epoch in the old storage
             // (with the PPRF state from the new commit's derivation, which
             // automatically punctures the input that just got consumed —
             // that's where DMLS's forward secrecy lives).
-            //
-            // TODO: Remove unwraps
             let mut old_epoch_secrets: GroupEpochSecrets = old_epoch_storage
                 .group_epoch_secrets(self.group_id())
-                .unwrap()
-                .unwrap();
+                .map_err(MergeCommitError::StorageError)?
+                .ok_or_else(|| LibraryError::custom("no epoch secrets in the epoch merged from"))
+                .map_err(MergeCommitError::LibraryError)?;
             old_epoch_secrets.set_init_secret(init_secret);
             old_epoch_storage
                 .write_group_epoch_secrets(self.group_id(), &old_epoch_secrets)
-                .unwrap();
+                .map_err(MergeCommitError::StorageError)?;
         }
 
-        // Clear the pending commit in the old epoch storage
+        // Clear the pending commit in the old epoch storage by writing
+        // the current group state. That is `Inactive` if the commit
+        // removed us, which a later reload from the old epoch must see
+        // too.
         old_epoch_storage
-            .write_group_state(self.group_id(), &MlsGroupState::Operational)
-            .unwrap();
+            .write_group_state(self.group_id(), &self.0.group_state)
+            .map_err(MergeCommitError::StorageError)?;
+
+        // If the commit removed us there is no new epoch to move to: an
+        // evicted group has no epoch id to derive (and any member can
+        // evict us, so this must not panic). The old epoch storage has
+        // the `Inactive` state; drop the temporary one.
+        if !self.0.is_active() {
+            temp_new_epoch_storage
+                .delete_epoch_data()
+                .map_err(MergeCommitError::StorageError)?;
+            return Ok(());
+        }
 
         // Move the storage from the temp new epoch to the real new epoch
-        let new_epoch = self.derive_epoch_id(provider.crypto()).unwrap();
-        temp_new_epoch_storage.clone_epoch_data(&new_epoch).unwrap();
-        // Delete the old epoch storage
-        temp_new_epoch_storage.delete_epoch_data().unwrap();
+        let new_epoch = self.derive_epoch_id(provider.crypto())?;
+        temp_new_epoch_storage
+            .clone_epoch_data(&new_epoch)
+            .map_err(MergeCommitError::StorageError)?;
+        // Delete the temporary epoch storage
+        temp_new_epoch_storage
+            .delete_epoch_data()
+            .map_err(MergeCommitError::StorageError)?;
 
         Ok(())
     }

@@ -9,7 +9,7 @@ use openmls_traits::{
     dmls_traits::DmlsEpoch,
     storage::{Entity, Key, StorageProvider},
 };
-use rusqlite::Connection;
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -73,6 +73,52 @@ impl<C: Codec, ConnectionRef: BorrowMut<Connection>> SqliteStorageProvider<C, Co
         let connection = connection_guard.deref_mut().borrow_mut();
         connection.execute_batch(INIT_SQL)?;
         Ok(())
+    }
+}
+
+impl<C: Codec, ConnectionRef: Borrow<Connection>> SqliteStorageProvider<C, ConnectionRef> {
+    /// Whether the `openmls_signature_keys` table holds any key pair. Lets
+    /// an application that keeps track of its identity elsewhere notice that
+    /// this store already has one before it makes another.
+    pub fn has_any_signature_key_pair(&self) -> Result<bool, rusqlite::Error> {
+        let connection_guard = self.connection.lock().unwrap();
+        let connection = connection_guard.deref().borrow();
+        let exists: Option<i64> = connection
+            .query_row("SELECT 1 FROM openmls_signature_keys LIMIT 1", [], |row| {
+                row.get(0)
+            })
+            .optional()?;
+        Ok(exists.is_some())
+    }
+
+    /// The `public_key` column (the key as the codec serialises it) of every
+    /// encryption key pair that was written through a provider bound to the
+    /// root (empty) [`DmlsEpoch`].
+    ///
+    /// For an application that builds its KeyPackages with the root provider
+    /// and runs its groups through epoch-bound ones, these are the keys its
+    /// KeyPackages put in the table. It adds them to the set it passes to
+    /// [`crate::DmlsStorageProvider::gc_encryption_keys_except`] so that
+    /// unconsumed KeyPackages survive the sweep. Nothing but that convention
+    /// tells the two kinds of key apart.
+    pub fn key_package_owned_encryption_keys(&self) -> Result<Vec<Vec<u8>>, rusqlite::Error> {
+        let connection_guard = self.connection.lock().unwrap();
+        let connection = connection_guard.deref().borrow();
+        let mut stmt = connection.prepare(
+            "SELECT public_key
+             FROM openmls_encryption_keys
+             WHERE dmls_epoch_id = ?1",
+        )?;
+        let empty: &[u8] = &[];
+        let rows = stmt.query_map(params![empty], |row| {
+            let pk: Vec<u8> = row.get(0)?;
+            Ok(pk)
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
     }
 }
 
@@ -876,6 +922,7 @@ impl<C: Codec, ConnectionRef: Borrow<Connection>> StorageProvider<STORAGE_PROVID
 }
 
 #[derive(Serialize, Deserialize)]
+#[allow(dead_code)] // not constructed in this fork
 struct Aad(Vec<u8>);
 
 impl Entity<STORAGE_PROVIDER_VERSION> for Aad {}

@@ -134,6 +134,11 @@ pub enum CryptoError {
     UnsupportedAeadAlgorithm,
     UnsupportedKdf,
     InvalidLength,
+    /// A puncturable PRF was evaluated at an input that is already
+    /// punctured: the derivation has been done before. Under DMLS, deriving
+    /// a commit's init secret fails with this if the commit has already been
+    /// processed on this epoch.
+    PuncturedInput,
     UnsupportedHashAlgorithm,
     SignatureEncodingError,
     SignatureDecodingError,

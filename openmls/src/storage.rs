@@ -35,7 +35,7 @@ use crate::{
 /// Throughout the code, this one should be used instead of `openmls_traits::storage::StorageProvider`.
 pub trait StorageProvider: openmls_traits::storage::StorageProvider<CURRENT_VERSION> {}
 
-/// A convenience trait for the current version of the DMLs storage.
+/// A convenience trait for the current version of the DMLS storage.
 pub trait DmlsStorageProvider:
     openmls_traits::dmls_traits::DmlsStorageProvider<CURRENT_VERSION>
 {

@@ -41,6 +41,47 @@ impl<C: Codec, ConnectionRef: Borrow<Connection>> DmlsStorageProvider<STORAGE_PR
     fn epoch(&self) -> &DmlsEpoch {
         &self.epoch
     }
+
+    /// An entry of `retain` is a public key as the codec `C` serialises it.
+    fn gc_encryption_keys_except(&self, retain: &[Vec<u8>]) -> Result<(), Self::Error> {
+        // Sweeps `openmls_encryption_keys`, which `delete_epoch_data` never
+        // touches (see `delete_encryption_key_pairs`). An entry of `retain`
+        // is compared with the `public_key` column, which holds the key as
+        // the codec serialises it. The set goes through a temporary table
+        // because a statement cannot bind a list to `NOT IN`.
+        let connection_guard = self.connection.lock().unwrap();
+        let connection = connection_guard.deref().borrow();
+        let tx = connection.unchecked_transaction()?;
+        tx.execute(
+            "CREATE TEMP TABLE IF NOT EXISTS _gc_retain_keys (public_key BLOB PRIMARY KEY)",
+            [],
+        )?;
+        tx.execute("DELETE FROM _gc_retain_keys", [])?;
+        {
+            let mut stmt =
+                tx.prepare("INSERT OR IGNORE INTO _gc_retain_keys (public_key) VALUES (?1)")?;
+            for pk in retain {
+                stmt.execute(params![pk])?;
+            }
+        }
+        // Not filtered by provider_version: rows of other versions are
+        // swept too.
+        let deleted = tx.execute(
+            "DELETE FROM openmls_encryption_keys
+             WHERE public_key NOT IN (SELECT public_key FROM _gc_retain_keys)",
+            [],
+        )?;
+        tx.execute("DELETE FROM _gc_retain_keys", [])?;
+        tx.commit()?;
+        if deleted > 0 {
+            log::debug!(
+                "DMLS encryption-keys GC: deleted {deleted} key pairs, \
+                 retain set of {}",
+                retain.len()
+            );
+        }
+        Ok(())
+    }
 }
 
 fn clone_encryption_key_pairs(

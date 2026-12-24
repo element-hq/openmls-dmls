@@ -24,7 +24,7 @@ use super::dmls_group::DmlsGroup;
 /// Contains the messages that are produced by committing.
 #[derive(Debug, Clone)]
 pub struct DmlsCommitMessageBundle {
-    /// The DMLs message that contains the epoch and the MLS message.
+    /// The DMLS message that contains the epoch and the MLS message.
     pub dmls_message: DmlsMessageOut,
     /// The welcome message that is produced by the commit.
     pub welcome: Option<Welcome>,
@@ -32,7 +32,7 @@ pub struct DmlsCommitMessageBundle {
     pub group_info: Option<GroupInfo>,
 }
 
-/// Error processing a DMLs message.
+/// Error processing a DMLS message.
 #[derive(Debug, Error)]
 pub enum ProcessDmlsMessageError<StorageError> {
     /// DMLS message does not contain Public or Private MLS message.
@@ -47,6 +47,16 @@ pub enum ProcessDmlsMessageError<StorageError> {
 }
 
 impl DmlsGroup {
+    /// The epoch id, or `UseAfterEviction`: an evicted group can export
+    /// nothing, and any member can evict us, so this must not panic.
+    fn epoch_id_unless_evicted(
+        &self,
+        crypto: &impl openmls_traits::crypto::OpenMlsCrypto,
+    ) -> Result<openmls_traits::dmls_traits::DmlsEpoch, crate::group::MlsGroupStateError> {
+        self.derive_epoch_id(crypto)
+            .map_err(|_| crate::group::MlsGroupStateError::UseAfterEviction)
+    }
+
     /// Add members to the group.
     pub fn add_members<Provider: OpenDmlsProvider>(
         &mut self,
@@ -57,7 +67,7 @@ impl DmlsGroup {
         (DmlsMessageOut, MlsMessageOut, Option<GroupInfo>),
         AddMembersError<<Provider as OpenMlsProvider>::StorageError>,
     > {
-        let epoch = self.derive_epoch_id(provider.crypto()).unwrap();
+        let epoch = self.epoch_id_unless_evicted(provider.crypto())?;
         let provider = provider.provider_for_epoch(epoch.clone());
         let (mls_message, welcome, group_info) =
             self.0.add_members(&provider, signer, key_packages)?;
@@ -80,7 +90,7 @@ impl DmlsGroup {
         (DmlsMessageOut, Option<MlsMessageOut>, Option<GroupInfo>),
         RemoveMembersError<<Provider as OpenMlsProvider>::StorageError>,
     > {
-        let epoch = self.derive_epoch_id(provider.crypto()).unwrap();
+        let epoch = self.epoch_id_unless_evicted(provider.crypto())?;
         let provider = provider.provider_for_epoch(epoch.clone());
         let (mls_message, welcome, group_info) =
             self.0.remove_members(&provider, signer, members)?;
@@ -120,7 +130,7 @@ impl DmlsGroup {
         leaf_node_parameters: LeafNodeParameters,
     ) -> Result<DmlsCommitMessageBundle, SelfUpdateError<<Provider as OpenMlsProvider>::StorageError>>
     {
-        let epoch = self.derive_epoch_id(provider.crypto()).unwrap();
+        let epoch = self.epoch_id_unless_evicted(provider.crypto())?;
         let provider = provider.provider_for_epoch(epoch.clone());
         let (message, welcome, group_info) = self
             .0
@@ -139,7 +149,10 @@ impl DmlsGroup {
         &mut self,
         provider: &Provider,
     ) -> Result<(), <Provider as OpenMlsProvider>::StorageError> {
-        let epoch = self.derive_epoch_id(provider.crypto()).unwrap();
+        // An evicted group has no epoch id and nothing pending.
+        let Ok(epoch) = self.derive_epoch_id(provider.crypto()) else {
+            return Ok(());
+        };
         let provider = provider.provider_for_epoch(epoch.clone());
         self.0.clear_pending_commit(provider.storage())?;
         Ok(())
@@ -157,7 +170,7 @@ impl DmlsGroup {
     ///
     /// The committer's own leaf is rotated in the same commit (a self-update)
     /// to add fresh entropy and to give a valid `UpdatePath` for the resulting
-    /// tree; this matches matrix-dmls's "resolve always self-updates" pattern.
+    /// tree; this matches the DMLS "resolve always self-updates" pattern.
     pub fn commit_with_update_others<Provider: OpenDmlsProvider>(
         &mut self,
         provider: &Provider,
@@ -166,7 +179,7 @@ impl DmlsGroup {
         leaf_node_parameters: LeafNodeParameters,
     ) -> Result<DmlsCommitMessageBundle, SelfUpdateError<<Provider as OpenMlsProvider>::StorageError>>
     {
-        let epoch = self.derive_epoch_id(provider.crypto()).unwrap();
+        let epoch = self.epoch_id_unless_evicted(provider.crypto())?;
         let provider = provider.provider_for_epoch(epoch.clone());
 
         // Build a commit on the inner MlsGroup using its commit_builder API:
@@ -205,7 +218,7 @@ impl DmlsGroup {
     /// where that takes only UpdateOther proposals, this also accepts
     /// `key_packages_to_add` (one new member per element) and
     /// `leaf_indices_to_remove` (one member removed per element). Used by
-    /// the matrix-sdk-mls policy layer's `resolve()` to atomically apply
+    /// the DMLS policy layer's `resolve()` to atomically apply
     /// any queued add_member / remove_member calls plus any fork-merge
     /// UpdateOther proposals — all in one commit, one new MLS epoch.
     ///
@@ -222,7 +235,7 @@ impl DmlsGroup {
         leaf_node_parameters: LeafNodeParameters,
     ) -> Result<DmlsCommitMessageBundle, SelfUpdateError<<Provider as OpenMlsProvider>::StorageError>>
     {
-        let epoch = self.derive_epoch_id(provider.crypto()).unwrap();
+        let epoch = self.epoch_id_unless_evicted(provider.crypto())?;
         let provider = provider.provider_for_epoch(epoch.clone());
 
         // Build via commit_builder so all proposal types coexist in one
@@ -231,7 +244,7 @@ impl DmlsGroup {
         // always rotate the committer's leaf alongside membership changes
         // (gives the resulting tree a valid UpdatePath even for add-only
         // commits and supplies fresh entropy on every commit, matching the
-        // matrix-dmls "every resolve self-updates" pattern).
+        // DMLS "every resolve self-updates" pattern).
         let bundle = self
             .0
             .commit_builder()
@@ -269,7 +282,7 @@ impl DmlsGroup {
         signer: &impl Signer,
         message: &[u8],
     ) -> Result<MlsMessageOut, CreateMessageError> {
-        let epoch = self.derive_epoch_id(provider.crypto()).unwrap();
+        let epoch = self.epoch_id_unless_evicted(provider.crypto())?;
         let provider = provider.provider_for_epoch(epoch);
         self.0.create_message(&provider, signer, message)
     }
