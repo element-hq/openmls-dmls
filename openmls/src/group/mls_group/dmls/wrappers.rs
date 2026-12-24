@@ -327,6 +327,34 @@ impl DmlsGroup {
         new_signer: Option<crate::credentials::NewSignerBundle<'_, S>>,
     ) -> Result<DmlsCommitMessageBundle, SelfUpdateError<<Provider as OpenMlsProvider>::StorageError>>
     {
+        self.commit_changing_context(
+            provider,
+            signer,
+            key_packages_to_add,
+            leaf_indices_to_remove,
+            update_others,
+            leaf_node_parameters,
+            new_signer,
+            None,
+        )
+    }
+
+    /// [`Self::commit_changing_signer`], which also replaces the group
+    /// context's extensions with `context`, if given (a
+    /// GroupContextExtensions proposal in the commit).
+    #[allow(clippy::too_many_arguments)]
+    pub fn commit_changing_context<Provider: OpenDmlsProvider, S: Signer>(
+        &mut self,
+        provider: &Provider,
+        signer: &S,
+        key_packages_to_add: Vec<KeyPackage>,
+        leaf_indices_to_remove: Vec<LeafNodeIndex>,
+        update_others: Vec<UpdateOtherProposal>,
+        leaf_node_parameters: LeafNodeParameters,
+        new_signer: Option<crate::credentials::NewSignerBundle<'_, S>>,
+        context: Option<crate::extensions::Extensions>,
+    ) -> Result<DmlsCommitMessageBundle, SelfUpdateError<<Provider as OpenMlsProvider>::StorageError>>
+    {
         let epoch = self.epoch_id_unless_evicted(provider.crypto())?;
         let provider = provider.provider_for_epoch(epoch.clone());
 
@@ -337,12 +365,17 @@ impl DmlsGroup {
         // (gives the resulting tree a valid UpdatePath even for add-only
         // commits and supplies fresh entropy on every commit, matching the
         // DMLS "every resolve self-updates" pattern).
-        let bundle = self
+        let builder = self
             .0
             .commit_builder()
             .propose_adds(key_packages_to_add)
             .propose_removals(leaf_indices_to_remove)
-            .add_proposals(update_others.into_iter().map(Proposal::UpdateOther))
+            .add_proposals(update_others.into_iter().map(Proposal::UpdateOther));
+        let builder = match context {
+            Some(context) => builder.propose_group_context_extensions(context),
+            None => builder,
+        };
+        let bundle = builder
             .leaf_node_parameters(leaf_node_parameters)
             .consume_proposal_store(false)
             .force_self_update(true)

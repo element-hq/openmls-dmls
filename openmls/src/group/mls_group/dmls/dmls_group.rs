@@ -200,6 +200,31 @@ impl DmlsGroup {
         (Self, MlsMessageOut),
         ExternalCommitError<<Provider as OpenMlsProvider>::StorageError>,
     > {
+        Self::join_by_external_commit_as(
+            provider,
+            signer,
+            verifiable_group_info,
+            mls_group_config,
+            credential_with_key,
+            None,
+            replaces,
+        )
+    }
+
+    /// [`Self::join_by_external_commit_replacing`], with a leaf that has
+    /// `capabilities`, if given (the default ones otherwise).
+    pub fn join_by_external_commit_as<Provider: OpenDmlsProvider>(
+        provider: &Provider,
+        signer: &impl Signer,
+        verifiable_group_info: VerifiableGroupInfo,
+        mls_group_config: &MlsGroupJoinConfig,
+        credential_with_key: CredentialWithKey,
+        capabilities: Option<crate::prelude::Capabilities>,
+        replaces: &dyn Fn(&crate::prelude::Member) -> bool,
+    ) -> Result<
+        (Self, MlsMessageOut),
+        ExternalCommitError<<Provider as OpenMlsProvider>::StorageError>,
+    > {
         let ciphersuite = verifiable_group_info.ciphersuite();
         let temp_epoch = DmlsEpoch::random(provider.rand(), ciphersuite)
             .map_err(|_| LibraryError::custom("no randomness for a temporary epoch"))?;
@@ -211,7 +236,7 @@ impl DmlsGroup {
                 None,
                 verifiable_group_info,
                 mls_group_config,
-                None,
+                capabilities,
                 None,
                 &[],
                 credential_with_key,
