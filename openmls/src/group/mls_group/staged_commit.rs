@@ -52,6 +52,13 @@ impl GroupEpochSecrets {
         let commit_secret = CommitSecret::new(provider.crypto(), ciphersuite, &base_commit_secret)
             .map_err(LibraryError::unexpected_crypto_error)?;
 
+        // An external commit takes its init secret from the KEM output, not
+        // from ours: under DMLS the epoch's own init secret (and its PPRF
+        // state) must come through untouched, since sibling commits on this
+        // epoch still derive from it.
+        let external = apply_proposals_values
+            .external_init_proposal_option
+            .is_some();
         let mut old_init_secret = if let Some(ref external_init_proposal) =
             apply_proposals_values.external_init_proposal_option
         {
@@ -110,6 +117,11 @@ impl GroupEpochSecrets {
         let epoch_secrets = key_schedule
             .epoch_secrets(provider.crypto(), ciphersuite)
             .map_err(|_| LibraryError::custom("Using the key schedule in the wrong state"))?;
+        let old_init_secret = if external {
+            self.init_secret().clone()
+        } else {
+            old_init_secret
+        };
         Ok((epoch_secrets, old_init_secret))
     }
 }
@@ -605,6 +617,48 @@ impl StagedCommit {
         } else {
             None
         }
+    }
+
+    /// The DMLS epoch id of the epoch this commit starts, if the owner of
+    /// the originating group state is a member of the group: what
+    /// [`crate::group::DmlsGroup::derive_epoch_id`] will return once it is
+    /// merged, known before deciding whether to merge it.
+    pub fn derive_epoch_id(
+        &self,
+        crypto: &impl openmls_traits::crypto::OpenMlsCrypto,
+    ) -> Option<Result<openmls_traits::dmls_traits::DmlsEpoch, openmls_traits::types::CryptoError>>
+    {
+        let hash_length = self.group_context().ciphersuite().hash_length();
+        self.export_secret(crypto, "DMLS epoch ID", &[], hash_length)
+            .map(|r| r.map(openmls_traits::dmls_traits::DmlsEpoch))
+    }
+
+    /// Export a secret from the epoch this commit starts, as
+    /// [`MlsGroup::export_secret`] will once it is merged, if the owner of
+    /// the originating group state is a member of the group. Lets a
+    /// receiver that refuses a commit still derive what its epoch's
+    /// members can.
+    pub fn export_secret(
+        &self,
+        crypto: &impl openmls_traits::crypto::OpenMlsCrypto,
+        label: &str,
+        context: &[u8],
+        key_length: usize,
+    ) -> Option<Result<Vec<u8>, openmls_traits::types::CryptoError>> {
+        let StagedCommitState::GroupMember(ref gm) = self.state else {
+            return None;
+        };
+        Some(
+            gm.group_epoch_secrets
+                .exporter_secret()
+                .derive_exported_secret(
+                    self.group_context().ciphersuite(),
+                    crypto,
+                    label,
+                    context,
+                    key_length,
+                ),
+        )
     }
 
     pub(crate) fn init_secret(&self) -> Option<&InitSecret> {

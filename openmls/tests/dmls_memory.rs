@@ -20,7 +20,7 @@ use openmls::{
     },
     prelude::{
         test_utils::new_credential, Ciphersuite, CredentialWithKey, GroupId, KeyPackage,
-        LeafNodeParameters, MlsMessageIn, MlsMessageOut, ProcessedMessage,
+        LeafNodeParameters, MlsMessageBodyIn, MlsMessageIn, MlsMessageOut, ProcessedMessage,
         ProcessedMessageContent, SenderRatchetConfiguration,
     },
 };
@@ -462,4 +462,234 @@ fn a_used_secret_is_kept_only_with_a_ttl() {
         let again = read(reloaded.process_message(&pair.bob_provider, message.clone()));
         assert_eq!(again.is_ok(), kept);
     }
+}
+
+/// A device joins by an external commit on a GroupInfo a member exported,
+/// while a member commits on the same epoch: the members apply both (the
+/// external commit must leave the base epoch's own init secret alone, or
+/// the sibling commit would not verify), everyone on the joiner's branch
+/// reads each other, and the joiner can resync (join again, replacing its
+/// old leaf).
+#[test]
+fn memory_backed_dmls_external_join() {
+    let ciphersuite = Ciphersuite::MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519;
+    let alice_provider = MemProvider::default();
+    let (mut alice_group, _, alice_signer) = create_alice_group(ciphersuite, &alice_provider);
+
+    let bob_provider = MemProvider::default();
+    let (bob_credential, bob_signer) =
+        new_credential(&bob_provider, b"Bob", ciphersuite.signature_algorithm());
+    let bob_kpb = KeyPackage::builder()
+        .build(ciphersuite, &bob_provider, &bob_signer, bob_credential)
+        .unwrap();
+    let (_commit, welcome, _) = alice_group
+        .add_members(
+            &alice_provider,
+            &alice_signer,
+            &[bob_kpb.key_package().clone()],
+        )
+        .unwrap();
+    alice_group.merge_pending_commit(&alice_provider).unwrap();
+    let join_config = MlsGroupJoinConfig::builder()
+        .use_ratchet_tree_extension(true)
+        .build();
+    let staged = StagedWelcome::new_from_welcome(
+        &bob_provider,
+        &join_config,
+        welcome.into_welcome().unwrap(),
+        None,
+    )
+    .unwrap();
+    let mut bob_group = DmlsGroup::from_staged_welcome(&bob_provider, staged).unwrap();
+    let base = alice_group
+        .derive_epoch_id(alice_provider.crypto())
+        .unwrap();
+
+    let group_info_of = |group: &DmlsGroup, provider: &MemProvider, signer: &SignatureKeyPair| {
+        let bytes = group
+            .export_group_info(provider.crypto(), signer, true)
+            .unwrap()
+            .tls_serialize_detached()
+            .unwrap();
+        match MlsMessageIn::tls_deserialize_exact(&bytes)
+            .unwrap()
+            .extract()
+        {
+            MlsMessageBodyIn::GroupInfo(info) => info,
+            _ => panic!("not a group info"),
+        }
+    };
+    let as_dmls = |epoch: &DmlsEpoch, bytes: &[u8]| DmlsMessageIn {
+        epoch: epoch.clone(),
+        message: MlsMessageIn::tls_deserialize_exact(bytes).unwrap(),
+    };
+    let apply = |group: &mut DmlsGroup, provider: &MemProvider, message: DmlsMessageIn| {
+        let processed = group.process_message(provider, message).unwrap();
+        let ProcessedMessageContent::StagedCommitMessage(staged) = processed.into_content() else {
+            panic!("not a commit")
+        };
+        // The staged commit tells what the epoch it starts will have for an
+        // epoch id and an exporter.
+        let crypto = provider.crypto();
+        let epoch = staged.derive_epoch_id(crypto).unwrap().unwrap();
+        let exported = staged.export_secret(crypto, "label", b"context", 32);
+        group.merge_staged_commit(provider, *staged).unwrap();
+        assert_eq!(group.derive_epoch_id(crypto).unwrap(), epoch);
+        assert_eq!(
+            group
+                .export_secret(crypto, "label", b"context", 32)
+                .unwrap(),
+            exported.unwrap().unwrap()
+        );
+    };
+
+    // Carol joins by herself, on Bob's GroupInfo.
+    let carol_provider = MemProvider::default();
+    let (carol_credential, carol_signer) =
+        new_credential(&carol_provider, b"Carol", ciphersuite.signature_algorithm());
+    let (mut carol_group, commit) = DmlsGroup::join_by_external_commit(
+        &carol_provider,
+        &carol_signer,
+        group_info_of(&bob_group, &bob_provider, &bob_signer),
+        &join_config,
+        carol_credential.clone(),
+    )
+    .unwrap();
+    let external = commit.tls_serialize_detached().unwrap();
+    let joined = carol_group
+        .derive_epoch_id(carol_provider.crypto())
+        .unwrap();
+    assert!(DmlsGroup::load_for_epoch(
+        carol_provider.storage(),
+        joined.clone(),
+        carol_group.group_id()
+    )
+    .is_some());
+
+    // Alice commits on the same epoch at the same time.
+    let update = alice_group
+        .self_update(
+            &alice_provider,
+            &alice_signer,
+            LeafNodeParameters::default(),
+        )
+        .unwrap()
+        .dmls_message
+        .to_bytes()
+        .unwrap();
+    alice_group.merge_pending_commit(&alice_provider).unwrap();
+    let sibling = alice_group
+        .derive_epoch_id(alice_provider.crypto())
+        .unwrap();
+
+    // Bob applies the external commit, then Alice's on the retained base.
+    apply(&mut bob_group, &bob_provider, as_dmls(&base, &external));
+    assert_eq!(
+        bob_group.derive_epoch_id(bob_provider.crypto()).unwrap(),
+        joined
+    );
+    let mut bob_at_base =
+        DmlsGroup::load_for_epoch(bob_provider.storage(), base.clone(), bob_group.group_id())
+            .unwrap();
+    apply(&mut bob_at_base, &bob_provider, as_dmls(&base, &update));
+    assert_eq!(
+        bob_at_base.derive_epoch_id(bob_provider.crypto()).unwrap(),
+        sibling
+    );
+
+    // Alice applies the external commit on the retained base, after her own.
+    let mut alice_at_base = DmlsGroup::load_for_epoch(
+        alice_provider.storage(),
+        base.clone(),
+        alice_group.group_id(),
+    )
+    .unwrap();
+    apply(
+        &mut alice_at_base,
+        &alice_provider,
+        as_dmls(&base, &external),
+    );
+    assert_eq!(
+        alice_at_base
+            .derive_epoch_id(alice_provider.crypto())
+            .unwrap(),
+        joined
+    );
+    assert_eq!(alice_at_base.members().count(), 3);
+
+    // Carol's branch reads Carol, and Carol reads Bob.
+    let hello = carol_group
+        .create_message(&carol_provider, &carol_signer, b"hello")
+        .unwrap();
+    let hello = hello.tls_serialize_detached().unwrap();
+    for (group, provider) in [
+        (&mut bob_group, &bob_provider),
+        (&mut alice_at_base, &alice_provider),
+    ] {
+        let processed = group
+            .process_message(provider, as_dmls(&joined, &hello))
+            .unwrap();
+        let ProcessedMessageContent::ApplicationMessage(message) = processed.into_content() else {
+            panic!("not an application message")
+        };
+        assert_eq!(message.into_bytes(), b"hello");
+    }
+    let reply = bob_group
+        .create_message(&bob_provider, &bob_signer, b"hi")
+        .unwrap();
+    let reply = reply.tls_serialize_detached().unwrap();
+    let processed = carol_group
+        .process_message(&carol_provider, as_dmls(&joined, &reply))
+        .unwrap();
+    assert!(matches!(
+        processed.into_content(),
+        ProcessedMessageContent::ApplicationMessage(_)
+    ));
+
+    // Carol resyncs: a second external commit, replacing her leaf.
+    let (resynced, commit) = DmlsGroup::join_by_external_commit(
+        &carol_provider,
+        &carol_signer,
+        group_info_of(&bob_group, &bob_provider, &bob_signer),
+        &join_config,
+        carol_credential,
+    )
+    .unwrap();
+    apply(
+        &mut bob_group,
+        &bob_provider,
+        as_dmls(&joined, &commit.tls_serialize_detached().unwrap()),
+    );
+    assert_eq!(bob_group.members().count(), 3);
+    assert_eq!(
+        bob_group.derive_epoch_id(bob_provider.crypto()).unwrap(),
+        resynced.derive_epoch_id(carol_provider.crypto()).unwrap()
+    );
+
+    // Carol takes her place over under a new signature key: the commit
+    // removes the leaf that has the old one.
+    let old_key = carol_signer.to_public_vec();
+    let (new_credential, new_signer) =
+        new_credential(&carol_provider, b"Carol", ciphersuite.signature_algorithm());
+    let at = bob_group.derive_epoch_id(bob_provider.crypto()).unwrap();
+    let (replaced, commit) = DmlsGroup::join_by_external_commit_replacing(
+        &carol_provider,
+        &new_signer,
+        group_info_of(&bob_group, &bob_provider, &bob_signer),
+        &join_config,
+        new_credential,
+        &|member| member.signature_key == old_key,
+    )
+    .unwrap();
+    apply(
+        &mut bob_group,
+        &bob_provider,
+        as_dmls(&at, &commit.tls_serialize_detached().unwrap()),
+    );
+    assert_eq!(bob_group.members().count(), 3);
+    assert!(bob_group.members().all(|m| m.signature_key != old_key));
+    assert_eq!(
+        bob_group.derive_epoch_id(bob_provider.crypto()).unwrap(),
+        replaced.derive_epoch_id(carol_provider.crypto()).unwrap()
+    );
 }

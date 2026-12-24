@@ -14,11 +14,12 @@ use thiserror::Error;
 use crate::{
     error::LibraryError,
     group::{
-        mls_group::builder::MlsGroupBuilder, ExportSecretError, GroupId, MergeCommitError,
-        MlsGroup, MlsGroupCreateConfig, MlsGroupState, MlsGroupStateError, NewGroupError,
-        StagedCommit, StagedWelcome, WelcomeError,
+        mls_group::builder::MlsGroupBuilder, ExportSecretError, ExternalCommitError, GroupId,
+        MergeCommitError, MlsGroup, MlsGroupCreateConfig, MlsGroupJoinConfig, MlsGroupState,
+        MlsGroupStateError, NewGroupError, StagedCommit, StagedWelcome, WelcomeError,
     },
-    prelude::CredentialWithKey,
+    messages::group_info::VerifiableGroupInfo,
+    prelude::{CredentialWithKey, MlsMessageOut},
     schedule::GroupEpochSecrets,
     storage::{DmlsStorageProvider, OpenMlsProvider},
 };
@@ -155,6 +156,90 @@ impl DmlsGroup {
         let group = staged_welcome.into_group(&provider)?;
         let dmls_group = Self(group);
         Ok(dmls_group)
+    }
+
+    /// Join a group by an external commit built on `verifiable_group_info`,
+    /// which must carry the ratchet tree. Returns the group, at the epoch
+    /// the commit starts and stored in that epoch's partition, and the
+    /// commit to send to the members.
+    ///
+    /// The epoch the commit builds on is one we never held, so no partition
+    /// is kept for it. If the tree has a leaf with our signature key, the
+    /// commit removes it (a resync).
+    pub fn join_by_external_commit<Provider: OpenDmlsProvider>(
+        provider: &Provider,
+        signer: &impl Signer,
+        verifiable_group_info: VerifiableGroupInfo,
+        mls_group_config: &MlsGroupJoinConfig,
+        credential_with_key: CredentialWithKey,
+    ) -> Result<
+        (Self, MlsMessageOut),
+        ExternalCommitError<<Provider as OpenMlsProvider>::StorageError>,
+    > {
+        Self::join_by_external_commit_replacing(
+            provider,
+            signer,
+            verifiable_group_info,
+            mls_group_config,
+            credential_with_key,
+            &|_| false,
+        )
+    }
+
+    /// [`Self::join_by_external_commit`], with a commit that also removes
+    /// the members `replaces` returns `true` for (see
+    /// [`MlsGroup::join_by_external_commit_replacing`]).
+    pub fn join_by_external_commit_replacing<Provider: OpenDmlsProvider>(
+        provider: &Provider,
+        signer: &impl Signer,
+        verifiable_group_info: VerifiableGroupInfo,
+        mls_group_config: &MlsGroupJoinConfig,
+        credential_with_key: CredentialWithKey,
+        replaces: &dyn Fn(&crate::prelude::Member) -> bool,
+    ) -> Result<
+        (Self, MlsMessageOut),
+        ExternalCommitError<<Provider as OpenMlsProvider>::StorageError>,
+    > {
+        let ciphersuite = verifiable_group_info.ciphersuite();
+        let temp_epoch = DmlsEpoch::random(provider.rand(), ciphersuite)
+            .map_err(|_| LibraryError::custom("no randomness for a temporary epoch"))?;
+        let temp_provider = provider.provider_for_epoch(temp_epoch);
+        let join = || -> Result<_, ExternalCommitError<_>> {
+            let (mut group, commit, _) = MlsGroup::join_by_external_commit_replacing(
+                &temp_provider,
+                signer,
+                None,
+                verifiable_group_info,
+                mls_group_config,
+                None,
+                None,
+                &[],
+                credential_with_key,
+                replaces,
+            )?;
+            group
+                .merge_pending_commit(&temp_provider)
+                .map_err(|_| ExternalCommitError::CommitError)?;
+            let dmls_group = Self(group);
+            let epoch = dmls_group
+                .derive_epoch_id(provider.crypto())
+                .map_err(|_| LibraryError::custom("no epoch id for the joined epoch"))?;
+            temp_provider
+                .storage()
+                .clone_epoch_data(&epoch)
+                .map_err(ExternalCommitError::StorageError)?;
+            Ok((dmls_group, commit))
+        };
+        let joined = join();
+        // The temporary partition goes whether or not the join worked: it
+        // holds the secrets of the epoch joined.
+        let deleted = temp_provider
+            .storage()
+            .delete_epoch_data()
+            .map_err(ExternalCommitError::StorageError);
+        let joined = joined?;
+        deleted?;
+        Ok(joined)
     }
 
     /// Merge a [StagedCommit] into the group after inspection. As this advances
